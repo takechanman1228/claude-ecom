@@ -1,6 +1,6 @@
 {
   "name": "claude-ecom",
-  "version": "0.1.3",
+  "version": "0.2.0",
   "description": "Ecommerce data analytics toolkit for D2C stores",
   "author": {
     "name": "Hajime Takeda",

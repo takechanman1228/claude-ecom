@@ -36,10 +36,20 @@ claude_ecom/          # Python package (pip install -e .)
   periods.py          # Trailing window + data coverage utilities
   scoring.py          # Health scoring, top issues, action candidates
 skills/ecom/          # Claude Code skill (SKILL.md + references/)
-  SKILL.md            # LLM instructions for interpreting review.json
-  references/         # 6 reference files loaded on-demand for interpretation
+  SKILL.md            # LLM instructions (<500 lines; details live in references/)
+  references/         # 9 reference files loaded on-demand for interpretation
+.claude-plugin/       # Plugin + marketplace manifests (plugin.json is the version source)
+bin/ecom              # Self-bootstrapping launcher (venv in ~/.local/share/claude-ecom/)
+hooks/hooks.json      # SessionStart hook -> bin/ecom --bootstrap-only
 tests/                # pytest test suite
 ```
+
+## Distribution
+
+Plugin-first: installed via `/plugin install claude-ecom@claude-ecom`.
+Validate with `claude plugin validate . --strict`; test live with
+`claude --plugin-dir .`. SKILL.md body must avoid `$` immediately
+followed by a digit (positional-argument substitution).
 
 ## Commands
 
