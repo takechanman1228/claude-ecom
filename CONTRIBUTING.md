@@ -48,7 +48,7 @@ CheckResult(
 
 1. **Branch naming:** `feature/<description>`, `fix/<description>`, or `docs/<description>`
 2. **Tests required:** All PRs must pass `pytest tests/ -v`
-3. **Skill validation:** Run `bash validate-skills.sh` if skills were modified
+3. **Skill validation:** Run `claude plugin validate . --strict` if skills or plugin manifests were modified. To test the plugin live, start Claude Code with `claude --plugin-dir .` and use `/reload-plugins` after edits. The launcher (`bin/ecom`) installs the backend pinned to the version in `plugin.json`; after changing Python code without a version bump, run `bin/ecom --force-reinstall` to refresh the venv.
 4. **One concern per PR:** Keep PRs focused on a single change
 
 ## Skill Quality Checklist
@@ -56,7 +56,9 @@ CheckResult(
 Before submitting, verify:
 
 - [ ] `name` in frontmatter matches directory name
-- [ ] `description` includes trigger phrases for agent routing
+- [ ] `description` says what the skill does; `when_to_use` carries the trigger phrases (combined cap: 1,536 chars)
+- [ ] SKILL.md stays under 500 lines — detail belongs in `references/`
+- [ ] No `$` immediately followed by a digit in SKILL.md body (positional-argument substitution would corrupt it)
 - [ ] Check thresholds are backed by industry benchmarks or documented reasoning
 - [ ] No hardcoded paths or credentials
 - [ ] Tests cover the new/changed functionality

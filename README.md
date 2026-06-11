@@ -22,26 +22,41 @@ Turn order/sales CSV into a business review — KPI decomposition, prioritized f
 
 ## Quick Start
 
-```bash
-# Install
-curl -fsSL https://raw.githubusercontent.com/takechanman1228/claude-ecom/v0.1.3/install.sh | bash
-
-# Drop your orders CSV, Start Claude Code, and run:
-/ecom review
-```
-
-Requires: Claude Code CLI, Python 3.10+, and git
-
-### Alternative: Install as a Claude Code plugin
+Install as a Claude Code plugin:
 
 ```
 /plugin marketplace add takechanman1228/claude-ecom
 /plugin install claude-ecom@claude-ecom
-/reload-plugins
 ```
 
-Restart Claude Code. The Python backend installs automatically on session start.
-The command becomes `/claude-ecom:ecom review` when installed as a plugin.
+Then drop your orders CSV into the project and run:
+
+```
+/claude-ecom:ecom review
+```
+
+The Python backend installs itself into a private venv
+(`~/.local/share/claude-ecom/`) on session start and survives plugin
+updates. Requires: Claude Code, Python 3.10+
+
+### CLI only (no Claude Code)
+
+The compute engine works standalone — it generates `review.json` and a
+basic report, without the narrative layer:
+
+```bash
+pip install claude-ecom
+ecom review orders.csv
+```
+
+### Migrating from v0.1.x (curl installer)
+
+Versions up to 0.1.3 installed via `install.sh` into `~/.claude/skills/ecom`.
+That copy will conflict with the plugin (duplicate skills). Remove it:
+
+```bash
+rm -rf ~/.claude/skills/ecom
+```
 
 ## What You Get
 
@@ -81,9 +96,12 @@ Executive summary → Multi-horizon dashboard → KPI trees with 🔴/🟢 signa
 
 | Command | Description |
 |---------|-------------|
-| `/ecom review` | Full business review — auto-selects 30d / 90d / 365d |
-| `/ecom review 30d` / `90d` / `365d` | Focus on a specific period |
-| `/ecom review How's retention?` | Ask a question instead of a full report |
+| `/claude-ecom:ecom review` | Full business review — auto-selects 30d / 90d / 365d |
+| `/claude-ecom:ecom review 30d` / `90d` / `365d` | Focus on a specific period |
+| `/claude-ecom:ecom review How's retention?` | Ask a question instead of a full report |
+
+You can also just ask in plain language — "review my store", "how was
+last month?" — and Claude invokes the skill automatically.
 
 ## Input
 

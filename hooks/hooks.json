@@ -1,5 +1,5 @@
 {
-  "description": "Installs the claude-ecom Python backend on session start",
+  "description": "Bootstraps the claude-ecom Python backend on session start",
   "hooks": {
     "SessionStart": [
       {
@@ -7,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/setup.sh",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/ecom --bootstrap-only",
             "timeout": 300
           }
         ]
