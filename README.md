@@ -6,6 +6,8 @@
 
 # claude-ecom
 
+[![PyPI Downloads](https://static.pepy.tech/personalized-badge/claude-ecom?period=total&units=INTERNATIONAL_SYSTEM&left_color=BLACK&right_color=GREEN&left_text=Downloads)](https://pepy.tech/projects/claude-ecom)
+
 Turn order/sales CSV into a business review — KPI decomposition, prioritized findings, and concrete next actions. One command.
 
 <p align="center">
