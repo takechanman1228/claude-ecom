@@ -1,6 +1,6 @@
 {
   "name": "ecommerce-skills",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Answer questions about an online store and write business reviews from its order data",
   "author": {
     "name": "Hajime Takeda",

@@ -26,6 +26,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   files with `row_type`. Missing-quantity warnings name the affected query or
   comparison range.
 
+## [0.3.1] — 2026-12-06
+
+Copy `skills/ecom` and `skills/ecom-review` side by side to use them on
+their own. The Python engine comes with the `ecom` skill, so no
+`claude-ecom` package is fetched from PyPI. The first run installs only
+the libraries the engine needs. Later runs reuse the private environment
+until the requirements file changes.
+
 ## [0.3.0] — 2026-12-06
 
 Two skills (questions and full reviews), a new `ecom query` command,
@@ -222,8 +230,8 @@ are deliberate:
   (override with `CLAUDE_ECOM_HOME`), using uv when available and otherwise
   `python3 -m venv` + pip. Install output goes to `install.log`; stdout
   carries only engine output. Skills call the launcher by path, so the
-  plugin no longer puts `ecom` on PATH. `pip install claude-ecom` still
-  provides the `ecom` command.
+  plugin no longer puts `ecom` on PATH. Installing the Python package
+  from a checkout provides the `ecom` command.
 - Speed: per-customer Python loops replaced with vectorised pandas. Full
   review on synthetic data (M-series Mac): 200k rows from 59 s to about 1 s,
   1M rows from 145 s to about 4 s (about 7 s on pandas 2). `ecom query`
@@ -232,11 +240,11 @@ are deliberate:
 
 ### Fixed
 - Parquet input (`.parquet`, `.pq`) now loads; it was read as CSV. The
-  launcher's environment includes `pyarrow`; for direct CLI use install
-  `pip install "claude-ecom[parquet]"`.
+  launcher's environment includes `pyarrow`. For direct CLI use, run
+  `pip install ".[parquet]"` from a checkout.
 - `claude_ecom.__version__` reported 0.1.3 in 0.2.0. All version strings
-  (`pyproject.toml`, `plugin.json`, `marketplace.json`, `__version__`,
-  `skills/ecom/scripts/VERSION`) now agree, and a test checks them.
+  agreed in the 0.3.0 release. A test checks that the package and plugin
+  versions agree.
 - review.json and `ecom query` output never contain Infinity or NaN
   (unavailable values are null).
 - The suggested free-shipping level is rounded to three significant

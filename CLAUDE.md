@@ -5,7 +5,7 @@
 Ecommerce data analytics toolkit: a Python engine that computes KPIs from
 order data, and two agent skills that tell an AI agent how to use it.
 
-Names: the repo, PyPI package, data dir and env var are `claude-ecom`
+Names: the repo, Python package, data dir and env var are `claude-ecom`
 (`claude_ecom` import, `ecom` command, `CLAUDE_ECOM_HOME`); the plugin and
 its marketplace are `ecommerce-skills` (Claude Code rejects third-party
 plugin names starting with `claude-`).
@@ -16,7 +16,7 @@ plugin names starting with `claude-`).
 Order data (CSV / Parquet, or rows pulled from a connected source into a file)
     |
     v
-Python engine (claude_ecom/)  <-- Deterministic: loading, KPIs, comparisons, checks
+Python engine (skills/ecom/engine/claude_ecom/)  <-- Deterministic: loading, KPIs, comparisons, checks
     |   ecom query  -> one JSON document on stdout (one question)
     |   ecom review -> review.json / review_{period}.json (full review)
     v
@@ -31,23 +31,24 @@ never estimates a number the engine can compute.
 ## Structure
 
 ```
-claude_ecom/          # Python package (pip install -e .)
-  cli.py              # Click CLI: ecom query | review | validate
-  query.py            # ecom query: periods, metrics, breakdowns, comparisons
-  loader.py           # CSV/Parquet loading; Shopify normalisation; currency,
-                      #   revenue definition, grain, warnings on DataFrame.attrs
-  periods.py          # Trailing windows, window coverage (complete-window rule)
-  review_engine.py    # Period-based review builder (30d/90d/365d) + checks
-  report.py           # review.json writer (strict JSON, no NaN/Infinity)
-  checks.py           # Check result type, impact estimation, top issues, actions
-  metrics.py cohort.py product.py pricing.py   # KPI building blocks
 skills/               # Agent Skills standard; frontmatter: name, description,
                       #   license, compatibility, allowed-tools only
   ecom/               # Questions about a store, answered inline
     SKILL.md
     references/       # benchmarks.md, data-sources.md
-    scripts/ecom      # Launcher: installs the backend on first use, runs it
-    scripts/VERSION   # Version to install from PyPI when no plugin.json is around
+    scripts/ecom      # Launcher: installs dependencies, then runs the bundled engine
+    engine/
+      requirements.txt  # Launcher dependencies, including pyarrow
+      claude_ecom/          # Bundled Python package (pip install -e .)
+        cli.py              # Click CLI: ecom query | review | validate
+        query.py            # ecom query: periods, metrics, breakdowns, comparisons
+        loader.py           # CSV/Parquet loading; Shopify normalisation; currency,
+                            #   revenue definition, grain, warnings on DataFrame.attrs
+        periods.py          # Trailing windows, window coverage (complete-window rule)
+        review_engine.py    # Period-based review builder (30d/90d/365d) + checks
+        report.py           # review.json writer (strict JSON, no NaN/Infinity)
+        checks.py           # Check result type, impact estimation, top issues, actions
+        metrics.py cohort.py product.py pricing.py   # KPI building blocks
     agents/openai.yaml  # Codex UI metadata
   ecom-review/        # Full business review -> REVIEW.md
     SKILL.md
@@ -69,11 +70,12 @@ Plugin-first: installed via `/plugin install ecommerce-skills --marketplace
 takechanman1228/claude-ecom` (skills: `/ecommerce-skills:ecom`,
 `/ecommerce-skills:ecom-review`); Codex via
 `codex plugin add ecommerce-skills@ecommerce-skills` or by copying both skill
-folders into `.agents/skills/`. The launcher installs the backend into
-`~/.local/share/claude-ecom/` (`CLAUDE_ECOM_HOME`): from the checkout when it
-sits in one, otherwise `claude-ecom==<VERSION>` from PyPI. Skills call it by
-path (`${CLAUDE_SKILL_DIR}/scripts/ecom`); nothing is put on PATH. Its stdout
-belongs to the engine; launcher messages go to stderr.
+folders into `.agents/skills/`. The `ecom` skill includes the engine.
+On first use the launcher installs its libraries into a private environment at
+`~/.local/share/claude-ecom/` (override with `CLAUDE_ECOM_HOME`). It reuses that
+environment while `engine/requirements.txt` has the same SHA-256 hash. Skills
+call the launcher by path (`${CLAUDE_SKILL_DIR}/scripts/ecom`). Its stdout
+belongs to the engine, and launcher messages go to stderr.
 
 Validate with `claude plugin validate .` (CI does the same; `--strict` turns
 the warning about this `CLAUDE.md` at the plugin root into a failure); test
@@ -89,7 +91,7 @@ ecom query orders.csv --period last-month --by customer_type   # One question (J
 ecom review orders.csv        # Full review (generates review.json)
 ecom review orders.csv --period 90d  # One window (review_90d.json)
 ecom validate orders.csv      # Column mapping diagnostics
-skills/ecom/scripts/ecom --force-reinstall   # Refresh the launcher's venv
+skills/ecom/scripts/ecom --force-reinstall   # Rebuild the launcher's dependency environment
 claude plugin eval . --scaffold --allow-tools Bash Write Edit   # Evals (paid); one-time setup in evals/README.md
 ```
 
@@ -97,9 +99,9 @@ claude plugin eval . --scaffold --allow-tools Bash Write Edit   # Evals (paid); 
 
 - Package name: `claude-ecom` (pip), `claude_ecom` (import)
 - CLI entry point: `ecom` (defined in pyproject.toml)
-- Version lives in five places that must agree (tested): `pyproject.toml`,
+- Version lives in four places that must agree (tested): `pyproject.toml`,
   `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`,
-  `claude_ecom/__init__.py`, `skills/ecom/scripts/VERSION`
+  `skills/ecom/engine/claude_ecom/__init__.py`
 - Check IDs are semantic snake_case keys (e.g., `monthly_revenue_trend`, `repeat_purchase_rate`, `multi_item_order_rate`)
 - 3 categories: Revenue, Customer, Product
 - Each check returns pass / watch / fail, or na when it cannot be judged (no numeric scores)

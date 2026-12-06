@@ -1,0 +1,5 @@
+# Keep these in sync with the project dependencies and parquet extra in pyproject.toml.
+pandas>=2.0
+numpy>=1.24
+click>=8.2
+pyarrow>=14.0
