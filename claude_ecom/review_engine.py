@@ -1745,7 +1745,7 @@ def build_review_data(
     # 8. Top issues + action candidates + finding clusters
     from .report import _build_clusters
 
-    top_issues = build_top_issues(checks, annual_revenue, decimals=decimals)
+    top_issues = build_top_issues(checks, annual_revenue, decimals=decimals if currency else 0)
     action_candidates = build_action_candidates(top_issues)
 
     for key in ("total_revenue", "total_adjustments"):

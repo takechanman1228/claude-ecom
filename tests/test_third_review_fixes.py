@@ -154,7 +154,8 @@ def test_three_decimal_currency_parses_and_rounds_in_both_outputs(tmp_path, sour
 
 
 def test_zero_decimal_currency_rounds_aov_in_both_outputs(tmp_path):
-    path = _write(tmp_path, GENERIC + ",currency\nA,2025-01-01,a,1,JPY\nB,2025-01-30,b,2,JPY\n")
+    path = _write(tmp_path, GENERIC + ",currency\nA,2025-01-01,a,1.2,JPY\nB,2025-01-30,b,2.2,JPY\n")
+    assert load_orders(path)["amount"].tolist() == [1, 2]
     result, payload = _query(path)
     assert result.exit_code == 0
     assert payload["metrics"]["aov"] == 2

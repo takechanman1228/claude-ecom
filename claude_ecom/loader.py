@@ -2415,7 +2415,8 @@ def _normalise_generic_orders(
     unparseable: dict[str, int] = {}
     numbers: dict[str, pd.Series] = {}
     amount_detail = ""
-    decimals = currency_decimals(_peek_currency(df) or declared_currency)
+    currency = _peek_currency(df) or declared_currency
+    decimals = currency_decimals(currency)
     if derive:
         qty = _parse_numbers(df["quantity"], qty_name, integers=True)
         price = _parse_numbers(df["item_price"], price_name, decimals=decimals)
@@ -2474,6 +2475,10 @@ def _normalise_generic_orders(
                 f"values ({n_negative:,} negative). They were used as written; discount totals and rates net "
                 "the two against each other.",
             )
+    if currency:
+        for name in ("amount", "discount"):
+            if name in numbers:
+                numbers[name] = numbers[name].round(decimals)
     df = df.assign(**numbers)
     if unparseable:
         detail = ", ".join(f"{name}: {n:,}" for name, n in unparseable.items())
