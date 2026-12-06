@@ -1,0 +1,5 @@
+query EcomShopContext {
+  shop { name myshopifyDomain ianaTimezone currencyCode }
+  currentAppInstallation { accessScopes { handle } }
+  ordersCount(query: "test:false", limit: null) { count precision }
+}
