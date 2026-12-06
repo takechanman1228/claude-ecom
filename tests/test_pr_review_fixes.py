@@ -1,7 +1,6 @@
 """Regression tests for defects found in the review of the 0.3.0 pull request."""
 
 import json
-import os
 
 import numpy as np
 import pandas as pd
@@ -9,8 +8,6 @@ from click.testing import CliRunner
 
 from claude_ecom.cli import cli
 from claude_ecom.loader import load_orders
-
-LAUNCHER = os.path.join(os.path.dirname(__file__), "..", "skills", "ecom", "scripts", "ecom")
 
 
 def _write(tmp_path, name, text):
@@ -194,11 +191,3 @@ class TestValidateCountsOrdersWithoutAdjustments:
         result = CliRunner().invoke(cli, ["validate", path])
         assert result.exit_code == 0, result.output
         assert "2 orders, 1 refund or cancellation documents" in result.output
-
-
-class TestLauncherBuildFolder:
-    def test_only_the_launchers_own_folder_is_removed(self):
-        with open(LAUNCHER) as f:
-            source = f.read()
-        assert '"${DATA_DIR}/src"' not in source
-        assert "${DATA_DIR}/.ecom-build-src" in source

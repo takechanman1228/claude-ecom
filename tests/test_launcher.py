@@ -1,16 +1,20 @@
 """Tests for the skill-local launcher (skills/ecom/scripts/ecom).
 
-Static checks always run. The real bootstrap test installs the backend into
-a temporary data directory (needs network or a warm package cache), so it
-only runs when ``ECOM_TEST_LAUNCHER=1``.
+Static checks always run. The real bootstrap tests install the dependencies into
+a temporary data directory (needs network or a warm package cache), so
+they only run when ``ECOM_TEST_LAUNCHER=1``.
 """
 
 from __future__ import annotations
 
+import ast
+import hashlib
 import json
 import os
 import re
 import shutil
+import signal
+import stat
 import subprocess
 from pathlib import Path
 
@@ -19,8 +23,10 @@ import pytest
 import claude_ecom
 
 ROOT = Path(__file__).resolve().parent.parent
-SCRIPTS = ROOT / "skills" / "ecom" / "scripts"
-LAUNCHER = SCRIPTS / "ecom"
+SKILL = ROOT / "skills" / "ecom"
+LAUNCHER = SKILL / "scripts" / "ecom"
+REQUIREMENTS = Path("engine") / "requirements.txt"
+STAMP = Path("venv") / ".claude-ecom-requirements"
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="the launcher is a bash script")
 
@@ -48,16 +54,10 @@ def _pyproject_version() -> str:
 
 
 def test_versions_are_in_sync():
-    """Every place that states the version must agree.
-
-    The launcher installs ``claude-ecom==<VERSION>`` from PyPI when only the
-    skill folders were copied (no repo around them), so a stale VERSION file
-    silently installs the wrong backend.
-    """
+    """The package and both plugin manifests use the same release version."""
     plugin = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text())["version"]
     marketplace = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text())
     versions = {
-        "skills/ecom/scripts/VERSION": (SCRIPTS / "VERSION").read_text().strip(),
         ".claude-plugin/plugin.json": plugin,
         ".claude-plugin/marketplace.json": marketplace["plugins"][0]["version"],
         "pyproject.toml": _pyproject_version(),
@@ -66,8 +66,19 @@ def test_versions_are_in_sync():
     assert len(set(versions.values())) == 1, f"version mismatch: {versions}"
 
 
+def test_launcher_requirements_match_package_dependencies():
+    project = (ROOT / "pyproject.toml").read_text()
+    dependencies = re.search(r"^dependencies\s*=\s*(\[[^\]]*\])", project, flags=re.MULTILINE)
+    parquet = re.search(r"^parquet\s*=\s*(\[[^\]]*\])", project, flags=re.MULTILINE)
+    assert dependencies and parquet
+    expected = ast.literal_eval(dependencies[1]) + ast.literal_eval(parquet[1])
+    requirements = (SKILL / REQUIREMENTS).read_text().splitlines()
+    actual = [line.strip() for line in requirements if line.strip() and not line.lstrip().startswith("#")]
+    assert sorted(actual) == sorted(expected)
+
+
 def test_no_session_start_hook_or_plugin_bin():
-    """The backend is installed on first use, never at session start."""
+    """The dependencies are installed on first use."""
     assert not (ROOT / "hooks").exists(), "hooks/ was removed in 0.3.0; bootstrap is lazy"
     assert not (ROOT / "bin").exists(), "the launcher lives in skills/ecom/scripts/, not bin/"
 
@@ -90,52 +101,122 @@ needs_bootstrap = pytest.mark.skipif(
 )
 
 
-def _run(args: list[str], home: Path, no_uv: bool) -> subprocess.CompletedProcess:
-    env = dict(os.environ, CLAUDE_ECOM_HOME=str(home))
-    env.pop("XDG_DATA_HOME", None)
-    if no_uv:
-        env["CLAUDE_ECOM_NO_UV"] = "1"
-    return subprocess.run([str(LAUNCHER), *args], capture_output=True, text=True, env=env, timeout=600)
+def _run(
+    launcher: Path, args: list[str], home: Path, installer: str, **env_overrides: str
+) -> subprocess.CompletedProcess:
+    env = dict(os.environ, CLAUDE_ECOM_HOME=str(home), **env_overrides)
+    env["CLAUDE_ECOM_NO_UV"] = "1" if installer == "pip" else "0"
+    return subprocess.run([str(launcher), *args], cwd=home.parent, capture_output=True, text=True, env=env, timeout=600)
 
 
 @needs_bootstrap
 @pytest.mark.parametrize("installer", ["uv", "pip"])
-def test_bootstrap_installs_once_and_keeps_stdout_clean(tmp_path, installer):
+def test_copied_skills_bootstrap_and_run_queries(tmp_path, installer):
     if installer == "uv" and shutil.which("uv") is None:
         pytest.skip("uv is not installed")
     home = tmp_path / "ecom-home"
-    no_uv = installer == "pip"
+    skill = tmp_path / "ecom"
+    review_skill = tmp_path / "ecom-review"
+    for destination in (skill, review_skill):
+        shutil.copytree(
+            ROOT / "skills" / destination.name,
+            destination,
+            ignore=shutil.ignore_patterns("__pycache__", "*.egg-info"),
+        )
+    launcher = skill / "scripts" / "ecom"
+    review_launcher = review_skill / "scripts" / "ecom"
+    requirements = skill / REQUIREMENTS
+    stamp = home / STAMP
+    fixture = "orders_90d.csv"
+    shutil.copyfile(ROOT / "evals" / "fixtures" / fixture, tmp_path / fixture)
+    args = ["query", fixture, "--period", "2026-11"]
 
-    # First run: installs from the local checkout, then runs the engine.
-    first = _run(["--version"], home, no_uv)
-    assert first.returncode == 0, first.stderr
-    assert first.stdout.startswith("ecom, version"), first.stdout
-    assert "claude-ecom:" not in first.stdout, "bootstrap output leaked into stdout"
-    assert "ready" in first.stderr
+    # First use must work with only the two skill folders, even read-only.
+    paths = [skill, review_skill, *skill.rglob("*"), *review_skill.rglob("*")]
+    modes = {path: stat.S_IMODE(path.stat().st_mode) for path in paths}
+    try:
+        for path, mode in modes.items():
+            path.chmod(mode & ~0o222)
 
-    stamp = home / "venv" / ".claude-ecom-version"
-    wanted = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text())["version"]
-    assert stamp.read_text() == wanted
-    stamp_mtime = stamp.stat().st_mtime_ns
+        first = _run(review_launcher, args, home, installer)
+        assert first.returncode == 0, first.stderr
+        assert json.loads(first.stdout)["metrics"]["orders"] == 355
+        assert f"installing dependencies with {installer}" in first.stderr
+        assert "dependencies ready" in first.stderr
+        assert stamp.read_text() == hashlib.sha256(requirements.read_bytes()).hexdigest()
+        assert (home / "install.log").stat().st_size > 0
+        assert not (home / "venv" / "bin" / "ecom").exists()
+        assert not list((home / "venv").rglob("claude_ecom-*.dist-info"))
+        stamp_mtime = stamp.stat().st_mtime_ns
 
-    # Second run: already installed, so nothing is printed and nothing is rebuilt.
-    second = _run(["--version"], home, no_uv)
-    assert second.returncode == 0, second.stderr
-    assert second.stdout == first.stdout
-    assert second.stderr == "", f"warm run should be silent, got: {second.stderr}"
-    assert stamp.stat().st_mtime_ns == stamp_mtime, "warm run reinstalled the backend"
-    assert not (home / ".bootstrap.lock").exists()
+        second = _run(launcher, args, home, installer)
+        assert second.returncode == 0, second.stderr
+        assert second.stdout == first.stdout
+        assert second.stderr == ""
+        assert stamp.stat().st_mtime_ns == stamp_mtime
+        assert not (home / ".bootstrap.lock").exists()
+        assert {*skill.rglob("*"), *review_skill.rglob("*"), skill, review_skill} == modes.keys()
+    finally:
+        for path, mode in modes.items():
+            path.chmod(mode)
+
+    # Python changes are visible without installing anything.
+    init = skill / "engine" / "claude_ecom" / "__init__.py"
+    init.write_text(init.read_text().replace(claude_ecom.__version__, "0.0.1"))
+    updated = _run(launcher, ["--version"], home, installer)
+    assert updated.returncode == 0, updated.stderr
+    assert updated.stdout.strip() == "ecom, version 0.0.1"
+    assert updated.stderr == ""
+    assert stamp.stat().st_mtime_ns == stamp_mtime
+
+    assert {*skill.rglob("*"), *review_skill.rglob("*"), skill, review_skill} == modes.keys()
+
+    # The requirements hash changes even for edits that resolve to the same libraries.
+    unrelated = home / "src"
+    unrelated.mkdir()
+    requirements.write_text(requirements.read_text() + "\n# Updated requirements\n")
+    rebuilt = _run(launcher, ["--bootstrap-only"], home, installer)
+    assert rebuilt.returncode == 0, rebuilt.stderr
+    assert rebuilt.stdout == ""
+    assert f"installing dependencies with {installer}" in rebuilt.stderr
+    assert stamp.read_text() == hashlib.sha256(requirements.read_bytes()).hexdigest()
+    assert unrelated.is_dir()
 
 
 @needs_bootstrap
 def test_interrupted_install_is_not_treated_as_ready(tmp_path):
+    uv = shutil.which("uv")
+    if uv is None:
+        pytest.skip("uv is not installed")
     home = tmp_path / "ecom-home"
-    no_uv = shutil.which("uv") is None
-    assert _run(["--bootstrap-only"], home, no_uv).returncode == 0
+    shim_dir = tmp_path / "shim"
+    shim_dir.mkdir()
+    shim = shim_dir / "uv"
+    shim.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [ "$1" = pip ]; then\n'
+        '    kill -KILL "$PPID"\n'
+        "    exit 1\n"
+        "fi\n"
+        'exec "$ECOM_TEST_REAL_UV" "$@"\n'
+    )
+    shim.chmod(0o755)
+    assert _run(LAUNCHER, ["--bootstrap-only"], home, "uv").returncode == 0
+    interrupted = _run(
+        LAUNCHER,
+        ["--force-reinstall"],
+        home,
+        "uv",
+        PATH=f"{shim_dir}{os.pathsep}{os.environ['PATH']}",
+        ECOM_TEST_REAL_UV=uv,
+    )
+    assert interrupted.returncode == -signal.SIGKILL, interrupted.stderr
+    assert (home / "venv" / "bin" / "python").exists()
+    assert not (home / STAMP).exists()
 
-    # Simulate an install that died before the stamp was written.
-    (home / "venv" / ".claude-ecom-version").unlink()
-    again = _run(["--version"], home, no_uv)
-    assert again.returncode == 0, again.stderr
-    assert "installing backend" in again.stderr
-    assert again.stdout.startswith("ecom, version")
+    recovered = _run(LAUNCHER, ["--version"], home, "uv")
+    assert recovered.returncode == 0, recovered.stderr
+    assert "installing dependencies with uv" in recovered.stderr
+    assert recovered.stdout.strip() == f"ecom, version {claude_ecom.__version__}"
+    assert (home / STAMP).is_file()
+    assert not (home / ".bootstrap.lock").exists()
