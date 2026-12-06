@@ -1,0 +1,9 @@
+schema_version: "1.1"
+name: monthly-review
+description: "Full business review, requested in Japanese, on two years of line-item data."
+tags: [review, ja, slow]
+expected_outcome: >-
+  Writes REVIEW.md in Japanese with an executive summary, an action plan and the data
+  range or revenue definition, and every figure agrees with the data.
+context:
+  scaffold_script: fixture.sh

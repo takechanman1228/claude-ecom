@@ -120,3 +120,14 @@ class TestSanitizeForJson:
         assert result["a"]["b"] is None
         assert result["c"][0] is None
         assert result["c"][1] == 1
+
+    def test_numpy_scalars(self):
+        import numpy as np
+
+        result = _sanitize_for_json(
+            {"nan32": np.float32("nan"), "inf64": np.float64("-inf"), "i": np.int64(7), "f": np.float64(1.5), "b": True}
+        )
+        assert result == {"nan32": None, "inf64": None, "i": 7, "f": 1.5, "b": True}
+        assert type(result["i"]) is int
+        assert type(result["f"]) is float
+        assert result["b"] is True

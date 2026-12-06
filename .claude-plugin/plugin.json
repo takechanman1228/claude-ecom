@@ -1,7 +1,7 @@
 {
-  "name": "claude-ecom",
-  "version": "0.2.0",
-  "description": "Ecommerce data analytics toolkit for D2C stores",
+  "name": "ecommerce-skills",
+  "version": "0.3.0",
+  "description": "Answer questions about an online store and write business reviews from its order data",
   "author": {
     "name": "Hajime Takeda",
     "url": "https://github.com/takechanman1228"

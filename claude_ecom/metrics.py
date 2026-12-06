@@ -15,46 +15,112 @@ def _safe_float(val: float) -> float:
     return float(val)
 
 
+# ---------------------------------------------------------------------------
+# Adjustments: refund and cancellation documents with their own order id
+# ---------------------------------------------------------------------------
+
+# Boolean column set by the loader: true for every row of an order id whose amounts sum to a negative total
+# (a refund or cancellation document with its own id, e.g. "C1001"). Such rows are part of revenue, but they
+# are not orders: order and customer counts, new/returning, repeat purchase, intervals, units and the product
+# analyses leave them out. A frame without the column has no adjustments.
+ADJUSTMENT_COLUMN = "is_adjustment"
+
+ADJUSTMENT_DEFINITION = (
+    "Rows of order ids whose amounts sum to a negative total: refund or cancellation documents with their own "
+    "id. They are included in revenue, so new + returning + no-customer-id revenue + adjustments = revenue. "
+    "They are not orders: orders, customers, new/returning, repeat purchase, purchase intervals, units and "
+    "product analyses leave them out, and AOV is revenue before adjustments divided by orders."
+)
+
+
+def adjustment_mask(orders: pd.DataFrame) -> pd.Series:
+    """True for adjustment rows (see :data:`ADJUSTMENT_COLUMN`), aligned to ``orders.index``."""
+    if ADJUSTMENT_COLUMN not in orders.columns:
+        return pd.Series(False, index=orders.index)
+    col = orders[ADJUSTMENT_COLUMN]
+    if pd.api.types.is_bool_dtype(col):
+        return col.fillna(False).astype(bool)
+    if pd.api.types.is_numeric_dtype(col):
+        return col.fillna(0).astype(bool)
+    return col.astype(str).str.strip().str.lower().isin(("true", "1", "yes"))
+
+
+def drop_adjustments(orders: pd.DataFrame) -> pd.DataFrame:
+    """*orders* without adjustment rows (the same frame when there are none); ``attrs`` are kept."""
+    if ADJUSTMENT_COLUMN not in orders.columns:
+        return orders
+    mask = adjustment_mask(orders)
+    if not mask.any():
+        return orders
+    out = orders.loc[~mask]
+    out.attrs = dict(getattr(orders, "attrs", None) or {})
+    return out
+
+
 def compute_revenue_kpis(orders: pd.DataFrame) -> dict:
     """Compute revenue-related KPIs from an orders DataFrame.
 
     Expected columns: ``order_date``, ``amount``, ``order_id``, ``customer_id``.
-    Optional: ``discount``.
+    Optional: ``discount``, ``is_adjustment``.
+
+    ``total_revenue`` and ``monthly_revenue`` include adjustment rows (net
+    revenue); ``total_adjustments`` is their sum and ``order_revenue`` the
+    revenue before them. Order counts, AOV (order revenue / orders) and every
+    customer-based share are computed on orders only. A share whose base is
+    zero or negative is NaN, never a number outside 0 to 1.
+    ``mom_growth_latest`` compares average revenue per day of two calendar
+    months, so a short February is not a decline.
     """
     orders = orders.copy()
-    orders["month"] = orders["order_date"].dt.to_period("M")
+    adj = adjustment_mask(orders)
+    sales = orders.loc[~adj]
+    month = orders["order_date"].dt.to_period("M")
 
-    monthly = orders.groupby("month").agg(
-        revenue=("amount", "sum"),
-        order_count=("order_id", "nunique"),
+    monthly = pd.DataFrame(
+        {
+            "revenue": orders["amount"].groupby(month).sum(),
+            "order_revenue": sales["amount"].groupby(month[~adj]).sum(),
+            "order_count": sales["order_id"].groupby(month[~adj]).nunique(),
+        }
     )
-    monthly["aov"] = monthly["revenue"] / monthly["order_count"]
-    monthly["mom_growth"] = monthly["revenue"].pct_change()
+    monthly["order_revenue"] = monthly["order_revenue"].fillna(0.0)
+    monthly["order_count"] = monthly["order_count"].fillna(0).astype(int)
+    monthly["aov"] = monthly["order_revenue"] / monthly["order_count"].where(monthly["order_count"] > 0)
+    month_days = pd.Series([p.days_in_month for p in monthly.index], index=monthly.index, dtype=float)
+    monthly["mom_growth"] = (monthly["revenue"] / month_days).pct_change()
 
     total_revenue = orders["amount"].sum()
-    total_orders = orders["order_id"].nunique()
-    avg_aov = total_revenue / total_orders if total_orders else 0
+    order_revenue = sales["amount"].sum()
+    total_adjustments = orders.loc[adj, "amount"].sum()
+    total_orders = sales["order_id"].nunique()
+    avg_aov = order_revenue / total_orders if total_orders else 0
 
-    # New vs repeat
-    first_order = orders.groupby("customer_id")["order_date"].min().rename("first_order")
-    orders = orders.merge(first_order, on="customer_id", how="left")
-    # Normalize both sides to date-only to avoid tz/time mismatches
-    orders["is_new"] = orders["order_date"].dt.normalize() == orders["first_order"].dt.normalize()
-    repeat_revenue_share = orders.loc[~orders["is_new"], "amount"].sum() / total_revenue if total_revenue else 0
+    # New vs repeat: revenue booked on the customer's first order *day* counts as new.
+    # Rows without a customer id (e.g. Shopify orders with no email) are neither:
+    # the customer-based shares below are taken over revenue that can be
+    # attributed to a customer, and the unattributed share is reported alongside.
+    known = sales["customer_id"].notna()
+    attributed_revenue = sales.loc[known, "amount"].sum()
+    unattributed_share = (order_revenue - attributed_revenue) / order_revenue if order_revenue > 0 else float("nan")
+    order_day = sales["order_date"].dt.normalize()
+    first_day = order_day.groupby(sales["customer_id"]).transform("min")
+    is_new = order_day == first_day
+    repeat_revenue = sales.loc[known & ~is_new, "amount"].sum()
+    repeat_revenue_share = repeat_revenue / attributed_revenue if attributed_revenue > 0 else float("nan")
 
-    # Discount
+    # Discount: share of pre-discount order value given away (orders only)
     avg_discount_rate = 0.0
-    if "discount" in orders.columns:
-        gross = orders["amount"] + orders["discount"]
-        avg_discount_rate = (orders["discount"].sum() / gross.sum()) if gross.sum() else 0
+    if "discount" in sales.columns:
+        gross = sales["amount"] + sales["discount"]
+        avg_discount_rate = (sales["discount"].sum() / gross.sum()) if gross.sum() else 0
 
     # Revenue concentration (top 10% customers)
-    cust_rev = orders.groupby("customer_id")["amount"].sum().sort_values(ascending=False)
+    cust_rev = sales.groupby("customer_id")["amount"].sum().sort_values(ascending=False)
     top10_pct = int(max(1, len(cust_rev) * 0.1))
-    top10_share = cust_rev.iloc[:top10_pct].sum() / total_revenue if total_revenue else 0
+    top10_share = cust_rev.iloc[:top10_pct].sum() / attributed_revenue if attributed_revenue > 0 else float("nan")
 
-    # Daily CV
-    daily = orders.groupby(orders["order_date"].dt.date)["amount"].sum()
+    # Daily CV of order revenue (a refund dated on a day is not sales volatility)
+    daily = sales.groupby(order_day)["amount"].sum()
     if len(daily) > 1 and daily.mean():
         daily_cv = daily.std() / daily.mean()
         daily_cv = _safe_float(daily_cv)
@@ -71,7 +137,7 @@ def compute_revenue_kpis(orders: pd.DataFrame) -> dict:
         lp_month = last_period.start_time.month
         days_in_month = calendar.monthrange(lp_year, lp_month)[1]
         # Count actual days with data in the last month
-        last_month_dates = orders.loc[orders["month"] == last_period, "order_date"].dt.date.nunique()
+        last_month_dates = orders["order_date"].dt.normalize()[month == last_period].nunique()
         partial_last_month_days = int(last_month_dates)
         partial_last_month_label = f"{lp_year}-{lp_month:02d}"
         if last_month_dates < days_in_month / 2:
@@ -90,10 +156,13 @@ def compute_revenue_kpis(orders: pd.DataFrame) -> dict:
 
     return {
         "total_revenue": float(total_revenue),
+        "order_revenue": float(order_revenue),
+        "total_adjustments": float(total_adjustments),
         "total_orders": int(total_orders),
         "aov": float(avg_aov),
         "mom_growth_latest": float(mom_growth_latest),
         "repeat_revenue_share": float(repeat_revenue_share),
+        "unattributed_revenue_share": float(unattributed_share),
         "avg_discount_rate": float(avg_discount_rate),
         "top10_customer_share": float(top10_share),
         "daily_revenue_cv": float(daily_cv),
@@ -110,7 +179,9 @@ def compute_product_kpis(orders: pd.DataFrame, products: pd.DataFrame) -> dict:
     """Compute product-level KPIs.
 
     ``orders`` should have per-line-item rows with ``sku`` or ``product_name``.
+    Adjustment rows (refund or cancellation documents) are left out.
     """
+    orders = drop_adjustments(orders)
     total_revenue = orders["amount"].sum()
 
     # Product revenue ranking
@@ -125,8 +196,14 @@ def compute_product_kpis(orders: pd.DataFrame, products: pd.DataFrame) -> dict:
     top20_n = int(max(1, len(prod_rev) * 0.2))
     top20_share = prod_rev.iloc[:top20_n].sum() / total_revenue if total_revenue else 0
 
-    # Multi-item order rate
-    items_per_order = orders.groupby("order_id").size()
+    # Multi-item order rate: orders with 2+ *distinct* products (a product split
+    # across two rows of the same order is still one product). Falls back to
+    # rows per order only when the file has no product column.
+    product_col = next((c for c in ("sku", "product_name") if c in orders.columns), None)
+    if product_col:
+        items_per_order = orders.groupby("order_id")[product_col].nunique()
+    else:
+        items_per_order = orders.groupby("order_id").size()
     multi_item_rate = (items_per_order > 1).mean() if len(items_per_order) else 0
 
     total_skus = int(products["product_id"].nunique()) if "product_id" in products.columns else 0
@@ -138,28 +215,64 @@ def compute_product_kpis(orders: pd.DataFrame, products: pd.DataFrame) -> dict:
     }
 
 
+def order_level(orders: pd.DataFrame) -> pd.DataFrame:
+    """Collapse line-item rows to one row per (customer, order).
+
+    Order files may carry one row per line item; anything counted or timed per
+    *order* (purchase intervals, repeat purchase) has to start from this view.
+    ``order_date`` is the earliest timestamp seen for the order. Rows with a
+    missing customer or order id are dropped.
+    """
+    return orders.groupby(["customer_id", "order_id"], sort=False)["order_date"].min().reset_index()
+
+
 def compute_cohort_kpis(orders: pd.DataFrame) -> dict:
-    """Compute retention / cohort KPIs from orders."""
-    orders = orders.copy()
-    orders["order_month"] = orders["order_date"].dt.to_period("M")
+    """Compute retention / cohort KPIs from orders (order-level, not row-level).
 
-    first_month = orders.groupby("customer_id")["order_month"].min().rename("cohort_month")
-    orders = orders.merge(first_month, on="customer_id", how="left")
-
+    ``avg_purchase_interval_days`` is the mean gap between *consecutive* orders
+    (per customer, then averaged over customers with 2+ orders);
+    ``avg_days_to_second_purchase`` is the mean number of days from a
+    customer's first order to their second, over customers with 2+ orders.
+    Gaps are differences between calendar dates, so an order at 23:00 and the
+    next at 01:00 the following day are one day apart. Both are NaN when no
+    customer has a second order, and ``repeat_purchase_rate`` is NaN when
+    there is no customer at all. Rows without a customer id and adjustment
+    rows (refund or cancellation documents) are ignored.
+    """
+    orders = drop_adjustments(orders)
     total_customers = orders["customer_id"].nunique()
 
     # Repeat purchase rate: customers who ordered at least twice
     order_counts = orders.groupby("customer_id")["order_id"].nunique()
-    repeat_purchase_rate = (order_counts >= 2).mean() if len(order_counts) else 0
+    repeat_purchase_rate = (order_counts >= 2).mean() if len(order_counts) else float("nan")
 
-    # Average purchase interval
-    cust_dates = orders.groupby("customer_id")["order_date"].apply(lambda s: s.sort_values().diff().dt.days.mean())
-    avg_purchase_interval = float(cust_dates.mean()) if not cust_dates.isna().all() else float("nan")
+    # Average purchase interval: for each customer with 2+ orders, the mean gap
+    # (calendar days) between consecutive orders; then the mean over those customers.
+    # Computed on one row per order so that two line items of the same order are
+    # not mistaken for two purchases zero days apart.
+    ol = order_level(orders)
+    ol["_cust"] = pd.factorize(ol["customer_id"])[0]
+    ol = ol.sort_values(["_cust", "order_date"], kind="stable")
+    same_customer = ol["_cust"].eq(ol["_cust"].shift())
+    gap_days = ol["order_date"].dt.normalize().diff().dt.days
+    gap_days = gap_days.where(same_customer)
+    per_customer = gap_days.groupby(ol["_cust"]).mean()
+    avg_purchase_interval = float(per_customer.mean()) if per_customer.notna().any() else float("nan")
+
+    # Days to second purchase: for each customer with 2+ orders, calendar days from
+    # the first order to the second. With orders sorted per customer, the second
+    # order is the row whose predecessor is the customer's first row, so its gap
+    # to the previous row is exactly second - first.
+    first_row = ~same_customer
+    second_row = same_customer & first_row.shift(fill_value=False)
+    to_second = gap_days[second_row]
+    avg_days_to_second = float(to_second.mean()) if len(to_second) else float("nan")
 
     return {
         "total_customers": int(total_customers),
         "repeat_purchase_rate": float(repeat_purchase_rate),
         "avg_purchase_interval_days": avg_purchase_interval,
+        "avg_days_to_second_purchase": avg_days_to_second,
     }
 
 

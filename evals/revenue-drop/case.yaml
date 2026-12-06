@@ -1,0 +1,9 @@
+schema_version: "1.1"
+name: revenue-drop
+description: "A 30% revenue drop caused entirely by fewer new-customer orders."
+tags: [core, question, diagnosis]
+expected_outcome: >-
+  Attributes the drop to new-customer order volume (123 to 35), shows AOV and returning
+  customers steady, and labels any cause beyond the data as a hypothesis.
+context:
+  scaffold_script: fixture.sh

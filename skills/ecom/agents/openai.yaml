@@ -1,0 +1,4 @@
+# Optional UI metadata for Codex / ChatGPT (ignored by other agents).
+interface:
+  display_name: "Ecommerce analysis"
+  short_description: "Answer sales, customer and product questions from a store's order data"

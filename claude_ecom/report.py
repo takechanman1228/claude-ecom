@@ -101,15 +101,21 @@ def _get_version() -> str:
                 data = tomllib.load(f)
             return data["project"]["version"]
         except Exception:
-            return "0.1.3"
+            return "0.3.0"
 
 
 def _build_clusters(check_results: list[CheckResult]) -> list[dict]:
-    """Build activated finding clusters from check results."""
+    """Build activated finding clusters from check results.
+
+    A cluster is active when two or more of its checks are on watch or fail.
+    Its ``checks`` lists those check ids, worst first (severity, then fail
+    before watch); ``related_issues`` joins their messages in the same order.
+    Written to review.json as ``health.clusters``.
+    """
     non_pass = {c.check_id: c for c in check_results if c.result.lower() not in ("pass", "na")}
     clusters = []
     for cluster in _FINDING_CLUSTERS:
-        matched = [non_pass[cid] for cid in cluster["checks"] if cid in non_pass]
+        matched = [non_pass[cid] for cid in sorted(cluster["checks"]) if cid in non_pass]
         if len(matched) < 2:
             continue
         matched.sort(
@@ -123,6 +129,7 @@ def _build_clusters(check_results: list[CheckResult]) -> list[dict]:
             {
                 "name": cluster["name"],
                 "count": len(matched),
+                "checks": [c.check_id for c in matched],
                 "related_issues": ", ".join(c.message for c in matched),
                 "hypothesis": cluster["hypothesis"].format(n=len(matched), worst=worst.message),
                 "approach": cluster["approach"],
@@ -132,17 +139,21 @@ def _build_clusters(check_results: list[CheckResult]) -> list[dict]:
 
 
 def _sanitize_for_json(obj):
-    """Replace NaN/Infinity with None for JSON serialization."""
+    """Make *obj* strict-JSON safe: NaN/Infinity become None, numpy scalars become plain numbers."""
     import math
+    import numbers
 
     if isinstance(obj, dict):
         return {k: _sanitize_for_json(v) for k, v in obj.items()}
-    elif isinstance(obj, list):
+    if isinstance(obj, (list, tuple)):
         return [_sanitize_for_json(v) for v in obj]
-    elif isinstance(obj, float):
-        if math.isnan(obj) or math.isinf(obj):
-            return None
+    if isinstance(obj, bool) or obj is None:
         return obj
+    if isinstance(obj, numbers.Integral):
+        return int(obj)
+    if isinstance(obj, numbers.Real):
+        value = float(obj)
+        return value if math.isfinite(value) else None
     return obj
 
 
@@ -170,5 +181,7 @@ def generate_review_json(
     sanitized = _sanitize_for_json(review_data)
     out = Path(output_dir) / review_json_filename(period)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json_mod.dumps(sanitized, indent=2, default=str), encoding="utf-8")
+    # allow_nan=False: a NaN/Infinity that slipped past sanitising must fail loudly
+    # here rather than produce a file strict JSON parsers reject.
+    out.write_text(json_mod.dumps(sanitized, indent=2, default=str, allow_nan=False), encoding="utf-8")
     return str(out)

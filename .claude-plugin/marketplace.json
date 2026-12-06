@@ -1,15 +1,15 @@
 {
-  "name": "claude-ecom",
-  "description": "Marketplace for the claude-ecom plugin: turn order/sales CSVs into a narrative business review with KPI decomposition and prioritized actions",
+  "name": "ecommerce-skills",
+  "description": "Ecommerce analytics skills: answer questions about a store from its order data, or write a full business review with KPI decomposition and prioritised actions",
   "owner": {
     "name": "Hajime Takeda"
   },
   "plugins": [
     {
-      "name": "claude-ecom",
+      "name": "ecommerce-skills",
       "source": ".",
-      "description": "D2C ecommerce business review toolkit",
-      "version": "0.2.0"
+      "description": "Answer store questions and write business reviews from ecommerce order data",
+      "version": "0.3.0"
     }
   ]
 }

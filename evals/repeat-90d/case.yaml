@@ -1,0 +1,9 @@
+schema_version: "1.1"
+name: repeat-90d
+description: "Repeat-purchase question, in Japanese, on a 90-day export."
+tags: [core, question, ja]
+expected_outcome: >-
+  Gives the repeat purchase rate (208 of 337 customers, 61.7%) in Japanese and says the
+  90-day window limits what it means.
+context:
+  scaffold_script: fixture.sh
