@@ -61,6 +61,7 @@ import os
 import re
 import warnings as _stdlib_warnings
 from dataclasses import dataclass, field
+from datetime import date
 
 import numpy as np
 import pandas as pd
@@ -90,6 +91,7 @@ SHOPIFY_ORDER_COLUMNS = {
     "Discount Code": "discount_code",
     "Discount Amount": "order_discount",
     "Refunded Amount": "refunded_amount",
+    "Refunded at": "refunded_at",
     "Cancelled at": "cancelled_at",
     "Canceled at": "cancelled_at",
     "Billing City": "city",
@@ -1855,6 +1857,82 @@ def _drop_shopify_duplicate_rows(df: pd.DataFrame, copies: np.ndarray, warnings:
     return df.loc[~drop] if drop.any() else df
 
 
+def _shopify_status_history(df: pd.DataFrame, date_format: str | None, timezone: str | None) -> list[dict]:
+    """Retain the dates and sales of relevant orders before export-time exclusions."""
+    cancelled = df["cancelled_at"].notna() if "cancelled_at" in df else False
+    refunded = df["refunded_amount"].gt(0) if "refunded_amount" in df else pd.Series(False, index=df.index)
+    if "financial_status" in df:
+        refunded = refunded | df["financial_status"].str.lower().isin(("refunded", "partially_refunded"))
+    if "refunded_at" in df:
+        refunded = refunded | df["refunded_at"].notna()
+    affected = cancelled | refunded
+    if not np.any(affected):
+        return []
+
+    affected_rows = df.loc[affected]
+    by_order = affected_rows.groupby("order_id", sort=False)
+    events = by_order["order_date"].min().dt.strftime("%Y-%m-%d").to_frame()
+    events["amount"] = by_order["amount"].sum()
+    for column in ("cancelled_at", "refunded_at"):
+        if column in affected_rows and affected_rows[column].notna().any():
+            try:
+                dates, _ = _parse_datetimes(
+                    by_order[column].first(), date_format=date_format, timezone=timezone, column=column
+                )
+            except ValueError:
+                # An unparseable optional event date still records an event of unknown timing.
+                dates = pd.Series(pd.NaT, index=events.index)
+            events[column] = dates.dt.strftime("%Y-%m-%d")
+    events["refunded"] = refunded.loc[affected].groupby(affected_rows["order_id"], sort=False).any()
+    return events.astype(object).where(events.notna(), None).to_dict("records")
+
+
+def shopify_historical_status_warning(attrs: dict, start: date, end: date, *, historical: bool) -> dict | None:
+    """Report later export-time status and refunds whose dates were not supplied."""
+    records = attrs.get("shopify_status_history")
+    if not historical or not records:
+        return None
+    events = pd.DataFrame.from_records(records)
+    window = events.loc[events["order_date"].between(start.isoformat(), end.isoformat())]
+    cutoff = end.isoformat()
+    cancelled = window.get("cancelled_at", pd.Series(None, index=window.index, dtype=object))
+    refunded_at = window.get("refunded_at", pd.Series(None, index=window.index, dtype=object))
+    late_cancel = cancelled.notna() & cancelled.gt(cutoff)
+    late_refund = refunded_at.notna() & refunded_at.gt(cutoff)
+    later = late_cancel | late_refund
+    unknown_refund = window["refunded"] & refunded_at.isna()
+    if not (later.any() or unknown_refund.any()):
+        return None
+
+    currency = attrs.get("currency")
+    amount = round(float(window.loc[later, "amount"].sum()), currency_decimals(currency))
+    message = f"The Shopify export reflects order status at export time. Historical range ends {cutoff}."
+    if later.any():
+        message += (
+            f" {int(later.sum()):,} orders in the range had a later cancellation or refund"
+            f" ({_fmt_money(amount, currency)} in order sales)."
+        )
+        if late_cancel.any():
+            removed = _fmt_money(float(window.loc[late_cancel, "amount"].sum()), currency)
+            message += f" Later cancellations exclude {int(late_cancel.sum()):,} of those orders ({removed})."
+    undated_sales = round(float(window.loc[unknown_refund, "amount"].sum()), currency_decimals(currency))
+    if unknown_refund.any():
+        unknown_sales = _fmt_money(undated_sales, currency)
+        message += (
+            f" {int(unknown_refund.sum()):,} refunded orders ({unknown_sales} in order sales) have no usable "
+            "refund date. The export cannot establish whether their refunds came after the range."
+        )
+    return {
+        "type": "shopify_historical_status",
+        "end": cutoff,
+        "count": int(later.sum()),
+        "amount": amount,
+        "undated_refund_count": int(unknown_refund.sum()),
+        "undated_refund_order_sales": undated_sales,
+        "message": message + " Historical order status is not reconstructed and refunds are not deducted.",
+    }
+
+
 def _normalise_shopify_orders(
     df: pd.DataFrame,
     *,
@@ -1935,13 +2013,14 @@ def _normalise_shopify_orders(
             "currency",
             "discount_code",
             "cancelled_at",
+            "refunded_at",
             "city",
         )
         if col in df.columns
     }
-    if "cancelled_at" in texts:
-        cancelled_at = texts["cancelled_at"]
-        texts["cancelled_at"] = cancelled_at.mask(cancelled_at.isin(_MISSING_TOKENS))
+    for name in ("cancelled_at", "refunded_at"):
+        if name in texts:
+            texts[name] = texts[name].mask(texts[name].isin(_MISSING_TOKENS))
     df = df.assign(**texts)
     currency_hint = _peek_currency(df)
     if copies is not None:
@@ -1966,6 +2045,7 @@ def _normalise_shopify_orders(
             "currency",
             "discount_code",
             "cancelled_at",
+            "refunded_at",
             "city",
             *money_cols,
         )
@@ -2082,6 +2162,8 @@ def _normalise_shopify_orders(
     excluded = cancelled | unpaid
     n_orders_all = int(by_order.nunique())
 
+    status_history = _shopify_status_history(df, date_format, timezone)
+    export_last_order = df["order_date"].max().date().isoformat() if len(df) else None
     df_kept = df.loc[~excluded]
     df_kept, currency = _resolve_currency(df_kept, warnings)
     currency = currency or currency_hint
@@ -2115,7 +2197,7 @@ def _normalise_shopify_orders(
                 "refunds_not_deducted",
                 f"{int(by_order[refunded].nunique()):,} orders have refunds totalling "
                 f"{_fmt_money(total_refunded, currency)}{share}. Refunds are NOT deducted from revenue: the export "
-                "gives one order-level refunded amount that can include shipping and tax, with no refund date.",
+                "gives an order-level refunded amount that can include shipping and tax.",
             )
 
     # --- tax-inclusive pricing ---------------------------------------------------
@@ -2153,7 +2235,11 @@ def _normalise_shopify_orders(
     warnings.extend(date_warnings)
 
     df = df.drop(
-        columns=[c for c in ("subtotal", "order_total", "order_discount", "line_discount", "cancelled_at") if c in df]
+        columns=[
+            c
+            for c in ("subtotal", "order_total", "order_discount", "line_discount", "cancelled_at", "refunded_at")
+            if c in df
+        ]
     )
     df = df.reset_index(drop=True)
     codes, _uniques = pd.factorize(df["order_id"])
@@ -2201,6 +2287,8 @@ def _normalise_shopify_orders(
             "grain": _grain(df),
             "load_warnings": warnings,
             "source_format": "shopify",
+            "shopify_status_history": status_history,
+            "shopify_export_last_order": export_last_order,
         }
     )
     return df

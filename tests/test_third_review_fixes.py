@@ -159,6 +159,31 @@ def test_zero_decimal_currency_rounds_aov_in_both_outputs(tmp_path):
     assert _review(path, tmp_path)["periods"]["30d"]["summary"]["aov"] == 2
 
 
+def test_historical_shopify_status_flags_later_events_without_restoring_sales(tmp_path):
+    path = _write(
+        tmp_path,
+        SHOPIFY + ",Cancelled at,Refunded at,Refunded Amount\n"
+        "#1,a@example.com,paid,2025-01-01,USD,25,0,0,25,1,Mug,25,M,2025-02-05,,\n"
+        "#2,b@example.com,refunded,2025-01-30,USD,40,0,0,40,1,Mug,40,M,,2025-02-06,40\n"
+        "#3,c@example.com,refunded,2025-01-30,USD,10,0,0,10,1,Mug,10,M,,,10\n"
+        "#4,d@example.com,paid,2025-02-10,USD,15,0,0,15,1,Mug,15,M,,,\n",
+    )
+    for args in (("--as-of", "2025-01-31"), ("--period", "2025-01")):
+        result, payload = _query(path, *args)
+        assert result.exit_code == 0
+        assert payload["metrics"]["revenue"] == 50
+        warning = _warning(payload, "warnings", "shopify_historical_status")
+        assert warning["count"] == 2 and warning["amount"] == 65 and warning["undated_refund_count"] == 1
+        assert "Later cancellations exclude 1" in warning["message"]
+        assert "25.00 USD" in warning["message"]
+    review = _review(path, tmp_path, "--as-of", "2025-01-31")
+    assert review["metadata"]["total_revenue"] == 50
+    assert _warning(review, "data_quality", "shopify_historical_status") == warning
+
+    _, whole = _query(path)
+    assert not any(w["type"] == "shopify_historical_status" for w in whole["warnings"])
+
+
 def test_shopify_blank_subtotal_falls_back_to_complete_total_or_drops_order(tmp_path):
     path = _write(
         tmp_path,
@@ -202,3 +227,19 @@ def test_mixed_currency_reports_unusable_subgroup_without_inventing_amount(tmp_p
     assert CliRunner().invoke(cli, ["validate", str(path)]).exit_code == 0
     result, selected = _query(path, "--only-currency", "USD")
     assert result.exit_code == 0 and selected["metrics"]["revenue"] == 100
+
+
+def test_historical_shopify_warning_survives_when_all_orders_were_cancelled(tmp_path):
+    path = _write(
+        tmp_path,
+        SHOPIFY + ",Cancelled at\n#1,a@example.com,paid,2025-01-01,USD,25,0,0,25,1,Mug,25,M,2025-02-05\n",
+    )
+    result, payload = _query(path, "--as-of", "2025-01-31")
+    assert result.exit_code == 2
+    assert payload["error"]["type"] == "no_data"
+    warning = _warning(payload["error"], "warnings", "shopify_historical_status")
+    assert warning["count"] == 1 and warning["amount"] == 25
+    result = CliRunner().invoke(cli, ["review", str(path), "--as-of", "2025-01-31", "--output", str(tmp_path)])
+    assert result.exit_code == 1
+    assert warning["message"] in result.stderr
+    assert not (tmp_path / "review.json").exists()

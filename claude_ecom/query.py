@@ -25,6 +25,7 @@ from .loader import (
     MixedCurrencyError,
     currency_decimals,
     require_single_currency,
+    shopify_historical_status_warning,
 )
 from .metrics import adjustment_mask
 from .periods import (
@@ -867,11 +868,19 @@ def run_query(
     for w in attrs.get("load_warnings") or []:
         warnings.append(w if isinstance(w, dict) else {"type": "load", "message": str(w)})
 
+    def historical_status_without_rows() -> list[dict]:
+        if not (as_of and attrs.get("shopify_status_history")):
+            return []
+        cutoff = _parse_date(as_of, "--as-of")
+        start_day = _parse_date(data_start, "--data-start") if data_start else date.min
+        history = shopify_historical_status_warning(attrs, start_day, cutoff, historical=True)
+        return [history] if history else []
+
     if orders.empty and warnings:
         raise QueryError(
             "No usable order rows remain after loading.",
             kind="no_data",
-            warnings=warnings,
+            warnings=[*warnings, *historical_status_without_rows()],
         )
 
     frame = orders.copy()
@@ -892,6 +901,9 @@ def run_query(
     try:
         orders, drange = apply_data_range(orders, data_start=data_start, data_end=data_end, as_of=as_of)
     except DataRangeError as exc:
+        history = historical_status_without_rows()
+        if history:
+            raise QueryError(str(exc), warnings=[*warnings, *history]) from None
         raise QueryError(str(exc)) from None
     frame = frame.loc[orders.index]
     if frame.empty or drange is None:
@@ -920,6 +932,15 @@ def run_query(
 
     resolved = resolve_period(period, start, end, anchor, data_start, data_end)
     rng = resolved.range
+    status_warning = shopify_historical_status_warning(
+        attrs,
+        date.min if resolved.kind == "all" and not drange.declared_start else rng.start,
+        drange.as_of if resolved.kind == "all" and drange.as_of else rng.end,
+        historical=bool(drange.as_of)
+        or (resolved.kind != "all" and rng.end.isoformat() < (attrs.get("shopify_export_last_order") or "")),
+    )
+    if status_warning:
+        warnings.append(status_warning)
     range_block = _coverage_block(rng, data_start, data_end)
     if resolved.note:
         range_block["to_date"] = True

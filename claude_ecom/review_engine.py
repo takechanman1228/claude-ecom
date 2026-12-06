@@ -16,7 +16,7 @@ from .checks import (
     build_action_candidates,
     build_top_issues,
 )
-from .loader import _fmt_money, currency_decimals, require_single_currency
+from .loader import _fmt_money, currency_decimals, require_single_currency, shopify_historical_status_warning
 from .metrics import ADJUSTMENT_DEFINITION, adjustment_mask, drop_adjustments
 from .periods import (
     PERIOD_DAYS,
@@ -1620,6 +1620,13 @@ def build_review_data(
                 ),
             }
         )
+
+    if drange and drange.as_of:
+        status_warning = shopify_historical_status_warning(
+            attrs, drange.declared_start or date.min, drange.as_of, historical=True
+        )
+        if status_warning:
+            data_quality.append(status_warning)
 
     if metadata["adjustment_count"]:
         amount = f"{metadata['total_adjustments']:,.{decimals}f}" + (f" {currency}" if currency else "")

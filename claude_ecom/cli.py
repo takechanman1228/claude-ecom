@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+from datetime import date
 
 import click
 import pandas as pd
@@ -19,6 +20,7 @@ from claude_ecom.loader import (
     _read_table,
     load_orders,
     require_single_currency,
+    shopify_historical_status_warning,
 )
 from claude_ecom.periods import DataRangeError, parse_date_option
 from claude_ecom.query import COMPARE_MODES, DEFAULT_METRICS, METRICS, NAMED_DIMS, PERIOD_FORMS, QueryError
@@ -79,7 +81,8 @@ _DATA_END_HELP = (
 _AS_OF_HELP = (
     "Treat the data as ending on this date, YYYY-MM-DD: orders after it are ignored everywhere (every period, "
     "comparison, breakdown and check), and relative periods and trailing windows end on it. "
-    "[default: end of the data]"
+    "Shopify exports show order status at export time: later cancellations still exclude orders, and refunds "
+    "usually have no date. Historical order status is not reconstructed. [default: end of the data]"
 )
 
 
@@ -186,6 +189,10 @@ def review(
         # so no review is built from an empty table.
         for warning in orders.attrs.get("load_warnings") or []:
             click.echo(f"  - [{warning.get('type')}] {warning.get('message')}", err=True)
+        if as_of:
+            history = shopify_historical_status_warning(orders.attrs, data_start or date.min, as_of, historical=True)
+            if history:
+                click.echo(f"  - [{history['type']}] {history['message']}", err=True)
         click.echo(f"Error: no usable order rows in {orders_path}; no review was written.", err=True)
         sys.exit(1)
 
@@ -197,6 +204,10 @@ def review(
     try:
         review_data = build_review_data(orders, period=period, ref_date=as_of, data_start=data_start, data_end=data_end)
     except DataRangeError as exc:  # a declared range or --as-of that contradicts the file
+        if as_of:
+            history = shopify_historical_status_warning(orders.attrs, data_start or date.min, as_of, historical=True)
+            if history:
+                click.echo(f"  - [{history['type']}] {history['message']}", err=True)
         click.echo(f"Error: {exc}", err=True)
         sys.exit(1)
 
