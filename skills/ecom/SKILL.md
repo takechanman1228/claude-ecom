@@ -53,8 +53,8 @@ what they show.
 
 The engine is `scripts/ecom` in this skill's directory. Call it by its full
 path, so that it runs from whatever directory the data is in. It prints one
-JSON document to stdout. The first run sets up a private Python environment
-and can take up to a minute; later runs start immediately.
+JSON document to stdout. The first run installs the bundled engine's libraries
+in a private Python environment and can take up to a minute.
 
 ```bash
 scripts/ecom query orders.csv --period last-month

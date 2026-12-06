@@ -6,7 +6,7 @@ never a guess. Do not invent data that is not here.
 
 ```jsonc
 {
-  "version": "0.3.0",
+  "version": "0.3.1",
 
   // --- Metadata: state these, never assume them ---
   "metadata": {
@@ -437,7 +437,7 @@ never a guess. Do not invent data that is not here.
 - Loader warnings come first and keep the loader's own type. A Shopify
   export with cancelled orders, refunds and orders without an email gives
   `orders_excluded`, `refunds_not_deducted` and `missing_customer_id`; the
-  full list is the `_add_warning` calls in `claude_ecom/loader.py`. A loader
+  full list is the `_add_warning` calls in `skills/ecom/engine/claude_ecom/loader.py`. A loader
   warning that arrives as plain text has the type `load_warning`.
 - When `data_quality` is non-empty, put each warning that affects a
   conclusion next to that conclusion, and list them in Data Notes.

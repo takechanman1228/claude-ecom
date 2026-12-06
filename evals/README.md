@@ -45,17 +45,16 @@ run's temporary home and workspace, and your real home directory is
 unreadable. That has three consequences on a machine whose Python lives under
 the home directory (miniconda, pyenv, uv's default):
 
-1. The session's `python3` does not start, and neither does an engine built
-   on it. Put a system-wide Python 3.10+ first on `PATH`; the scaffold builds
-   the engine on whichever `python3` it finds there. On macOS the python.org
-   build at `/usr/local/bin/python3` works. An interpreter placed under
+1. The session's `python3` does not start, and neither does a virtual environment
+   built on it. Put a system-wide Python 3.10+ first on `PATH`. The scaffold
+   uses the first `python3` it finds to create the environment. On macOS the
+   python.org build at `/usr/local/bin/python3` works. An interpreter placed under
    `/private/tmp` does not: the session can read it but may not execute it,
    and the engine fails with `bad interpreter: Operation not permitted`.
 
-2. A copy of this plugin installed in Claude Code puts its own launcher on
-   your `PATH` (`~/.claude/plugins/cache/...`), which the run inherits and
-   cannot read. Drop those entries, and any home-directory Python, for the
-   eval:
+2. Older plugin installs (0.2.x) may leave a launcher from
+   `~/.claude/plugins/cache/...` on `PATH`. The sandbox cannot read that
+   directory. Drop those entries and any home-directory Python for the eval:
 
        EVAL_PATH="/usr/local/bin:$(echo "$PATH" | tr ':' '\n' | grep -v '/.claude/plugins/cache/\|miniconda\|pyenv' | paste -sd: -)"
 
@@ -64,11 +63,11 @@ the home directory (miniconda, pyenv, uv's default):
    that the engine was used. Run with `--keep-temp` and check that no
    `trace.jsonl` contains `bad interpreter`.
 
-3. The engine cannot install itself during the session. Each case's
-   `fixture.sh` therefore runs the plugin's own launcher with
-   `--bootstrap-only` before the session starts (about 40 seconds for 0.2.0;
-   the scaffold limit is 120). This needs `--scaffold`, and it keeps install
-   time out of the measured run.
+3. Each case's `fixture.sh` runs the plugin's launcher with
+   `--bootstrap-only` before the session starts. The current launcher
+   installs the libraries into the run's temporary home so the session
+   can run the bundled engine offline. Use `--scaffold` to perform this setup
+   outside the measured run.
 
 Run the plugin from a directory outside your home as well, since the session
 has to execute the launcher:

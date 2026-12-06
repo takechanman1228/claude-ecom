@@ -36,10 +36,10 @@ scripts/ecom review orders.csv --period 90d --output <dir>
 ```
 
 This writes `review.json` (or `review_{period}.json` with `--period`) to the
-output directory, which defaults to the current directory. The first run sets
-up a private Python environment and can take up to a minute. If the file
-cannot be read or holds no orders, the command prints the reason and writes
-nothing; pass that reason on instead of working around it.
+output directory, which defaults to the current directory. The first run
+installs the bundled engine's libraries in a private Python environment and
+can take up to a minute. If the file cannot be read or holds no orders, the
+command prints the reason and writes nothing. Pass that reason on.
 
 `scripts/ecom review --help` lists the options that state what the file does
 not: `--currency`, `--revenue-definition`, `--date-format`, `--timezone`, and
