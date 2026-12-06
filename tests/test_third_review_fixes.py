@@ -205,6 +205,36 @@ def test_shopify_blank_subtotal_falls_back_to_complete_total_or_drops_order(tmp_
     assert "Dropped 1 orders" in _warning(out["error"], "warnings", "amount_unavailable")["message"]
 
 
+def test_query_nulls_customer_split_changes_when_prior_period_lacks_history(tmp_path):
+    path = _write(
+        tmp_path,
+        GENERIC + "\nA,2025-01-01,a,100\nB,2025-01-30,b,100\nC,2025-01-31,a,100\nD,2025-03-01,b,100\n",
+    )
+    result, out = _query(path, "--period", "30d", "--by", "customer_type", "--metrics", "all", "--sort", "delta")
+    assert result.exit_code == 0
+    cmp = out["comparison"]
+    assert cmp["available"]
+    assert cmp["change"]["revenue"] == cmp["change"]["orders"] == 0
+    assert cmp["metrics"]["new_customers"] == 2 and out["metrics"]["new_customers"] == 0
+    split = cmp["new_vs_returning_comparison"]
+    assert split["available"] is False and split["history_days"] == 0 and split["reason"]
+    for suffix in ("customers", "customer_revenue", "customer_aov", "customer_revenue_share"):
+        for prefix in ("new_", "returning_"):
+            assert cmp["change"][prefix + suffix] is None
+    assert out["breakdown"]["comparison_reason"] == split["reason"]
+    assert out["breakdown"]["sorted_by"] == "revenue"
+    for row in out["breakdown"]["rows"]:
+        assert row["prior_revenue"] is row["revenue_delta"] is row["revenue_change"] is None
+    review = _review(path, tmp_path)["periods"]["30d"]
+    assert review["new_vs_returning_comparison"] == split
+    assert review["kpi_tree"]["new_customers_change"] is None
+
+    result, with_history = _query(path, "--period", "30d", "--by", "customer_type", "--data-start", "2024-12-02")
+    assert result.exit_code == 0
+    assert with_history["comparison"]["change"]["new_customers"] == -1.0
+    assert with_history["comparison"]["new_vs_returning_comparison"]["available"]
+
+
 def test_shopify_allocation_uses_largest_remainders_and_stable_ties(tmp_path):
     rows = [f"#1,a@example.com,paid,2025-01-01,USD,0.06,0,0,0.06,1,Mug,1.00,M{i}\n" for i in range(10)]
     original = load_orders(_write(tmp_path, SHOPIFY + "\n" + "".join(rows)))

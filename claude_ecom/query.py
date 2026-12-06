@@ -95,6 +95,12 @@ METRICS: dict[str, tuple[str, str | None, str]] = {
         "New-customer revenue / revenue from orders before adjustments (new + returning + unknown customer "
         "revenue), so it lies between 0 and 1; null, with a warning, when that base is zero or negative.",
     ),
+    "returning_customer_revenue_share": (
+        "ratio",
+        None,
+        "Returning-customer revenue / revenue from orders before adjustments. Uses the same base as "
+        "new_customer_revenue_share.",
+    ),
     "revenue_per_customer": (
         "money",
         None,
@@ -474,6 +480,7 @@ def _range_metrics(orders: pd.DataFrame, frame: pd.DataFrame, rng: PeriodRange, 
         "new_customer_aov": float(core["new_customer_aov"]) if core["new_customer_orders"] else None,
         "returning_customer_aov": float(core["returning_customer_aov"]) if core["returning_customer_orders"] else None,
         "new_customer_revenue_share": shares["new_customer_revenue"],
+        "returning_customer_revenue_share": shares["returning_customer_revenue"],
         "revenue_per_customer": _ratio(
             float(core["new_customer_revenue"]) + float(core["returning_customer_revenue"]), customers
         ),
@@ -726,6 +733,7 @@ def _group_breakdown(
     total_revenue: float,
     decimals: int,
     adjustments: float = 0.0,
+    comparison_reason: str | None = None,
 ) -> dict:
     """Rows per group over the orders in the range; adjustment rows are reported once, beside them.
 
@@ -774,6 +782,8 @@ def _group_breakdown(
             row["prior_revenue"] = round(float(raw["prior_revenue"]), decimals)
             row["revenue_delta"] = round(float(raw["revenue_delta"]), decimals)
             row["revenue_change"] = _change(raw["revenue"], raw["prior_revenue"])
+        elif comparison_reason:
+            row.update(prior_revenue=None, revenue_delta=None, revenue_change=None)
         rows.append(row)
 
     out: dict = {"by": by, "metrics": names, "rows": rows}
@@ -791,6 +801,8 @@ def _group_breakdown(
         }
     if adjustments:
         out["adjustments"] = round(float(adjustments), decimals)
+    if comparison_reason:
+        out["comparison_reason"] = comparison_reason
     out["sorted_by"] = "revenue_delta" if (sort == "delta" and prior is not None) else "revenue"
     return out
 
@@ -974,7 +986,7 @@ def run_query(
         )
 
     # --- metrics -----------------------------------------------------------
-    from .review_engine import _compute_drivers, compute_period_summary, customer_split_comparable
+    from .review_engine import _compute_drivers, compute_period_summary, customer_split_comparison
 
     current_core = compute_period_summary(orders, rng)
     current = _range_metrics(orders, frame, rng, core=current_core)
@@ -995,6 +1007,8 @@ def run_query(
     # --- comparison --------------------------------------------------------
     cmp_rng = comparison_range(resolved, compare)
     usable_cmp: PeriodRange | None = None
+    split = None
+    split_metrics = {name for name in names if name.startswith(("new_", "returning_"))}
     if compare == "none":
         comparison = {"type": "none", "available": False, "reason": "No comparison requested."}
     elif cmp_rng is None:
@@ -1037,10 +1051,12 @@ def run_query(
             usable_cmp = cmp_rng
             previous_core = compute_period_summary(orders, cmp_rng)
             previous = _range_metrics(orders, frame, cmp_rng, core=previous_core)
+            split = customer_split_comparison(data_start, cmp_rng.start, resolved.days)
+            # Use the same customer history rule for segment changes and the revenue decomposition.
             drivers = _compute_drivers(
                 current_core,
                 previous_core,
-                split_comparable=customer_split_comparable(data_start, cmp_rng.start, resolved.days),
+                split_comparable=split["available"],
                 decimals=decimals,
             )
             comparison = {
@@ -1049,8 +1065,14 @@ def run_query(
                 "range": cmp_block,
                 "reason": None,
                 "metrics": {name: _round_metric(name, previous[name], decimals) for name in names},
-                "change": {name: _change(current[name], previous[name]) for name in names},
+                "change": {
+                    name: None
+                    if name in split_metrics and not split["available"]
+                    else _change(current[name], previous[name])
+                    for name in names
+                },
                 "drivers": drivers,
+                "new_vs_returning_comparison": split,
             }
             days, cmp_days = resolved.days, cmp_block["days"]
             if cmp_days != days:
@@ -1085,7 +1107,7 @@ def run_query(
             }
 
     # --- new-vs-returning caveat ------------------------------------------
-    uses_new_split = any(n.startswith(("new_", "returning_")) for n in names) or by == "customer_type"
+    uses_new_split = bool(split_metrics) or by == "customer_type"
     history_days = (max(rng.start, data_start) - data_start).days
     if uses_new_split and history_days < 365 and resolved.kind != "all":
         warnings.append(
@@ -1103,19 +1125,9 @@ def run_query(
                 "customers count as new. Use a shorter period to split new from returning.",
             }
         )
-    drivers = comparison.get("drivers")
-    if uses_new_split and drivers and drivers["mix_effect"] is None and usable_cmp is not None:
-        cmp_history = (usable_cmp.start - data_start).days
-        warnings.append(
-            {
-                "type": "comparison_customer_history",
-                "message": f"The comparison range starts {cmp_history} days after the start of the data "
-                f"{data_start.isoformat()}, less than the {resolved.days}-day length of the range, so it splits "
-                "new from returning customers on less history than the requested range does. Changes in new and "
-                "returning figures partly reflect that difference, and comparison.drivers.mix_effect is null "
-                "(the same rule as review.json).",
-            }
-        )
+    split_reason = split["reason"] if split else None
+    if uses_new_split and split_reason:
+        warnings.append({"type": "comparison_customer_history", "message": split_reason})
     order_revenue = None
     if in_data:
         order_revenue = float(current["revenue"]) - float(current["adjustments"])
@@ -1143,16 +1155,22 @@ def run_query(
                 "out, and new + returning + unknown customer revenue + adjustments = revenue.",
             }
         )
-    if in_data and "new_customer_revenue_share" in names and current["new_customer_revenue_share"] is None:
+    unavailable_shares = [
+        name
+        for name in ("new_customer_revenue_share", "returning_customer_revenue_share")
+        if name in names and current[name] is None
+    ]
+    if in_data and unavailable_shares:
         from .review_engine import segment_revenue_shares
 
-        warnings.append(
-            {
-                "type": "share_undefined",
-                "metric": "new_customer_revenue_share",
-                "message": segment_revenue_shares(current_core)[1] or "The share is undefined for this range.",
-            }
-        )
+        for name in unavailable_shares:
+            warnings.append(
+                {
+                    "type": "share_undefined",
+                    "metric": name,
+                    "message": segment_revenue_shares(current_core)[1] or "The share is undefined for this range.",
+                }
+            )
 
     # --- breakdown ---------------------------------------------------------
     breakdown = None
@@ -1171,7 +1189,9 @@ def run_query(
                 )
         else:
             row_names = _row_metric_names(names, frame, time_dim=False)
-            if sort == "delta" and usable_cmp is None:
+            group_reason = split_reason if by == "customer_type" else None
+            group_cmp = None if group_reason else usable_cmp
+            if sort == "delta" and group_cmp is None:
                 warnings.append(
                     {
                         "type": "sort_fallback",
@@ -1186,10 +1206,11 @@ def run_query(
                 row_names,
                 top,
                 sort,
-                usable_cmp,
+                group_cmp,
                 order_revenue or 0.0,
                 decimals,
                 adjustments=float(current_core["adjustments"]) if in_data else 0.0,
+                comparison_reason=group_reason,
             )
         skipped = [n for n in names if n not in breakdown["metrics"]]
         if skipped:

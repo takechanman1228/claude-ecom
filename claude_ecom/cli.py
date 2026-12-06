@@ -260,7 +260,8 @@ Comparison (--compare):
   none    no comparison
 A change is reported only when the comparison window is inside the data: windows under 100 days need
 every day, longer ones may miss one day per hundred ("comparison.available": true). Otherwise the
-change values are null and "reason" says why.
+change values are null and "reason" says why. New and returning customer changes also need at least one
+window of history before the comparison starts.
 
 \b
 Refunds and cancellations with their own order id (adjustments) are part of revenue, but are not

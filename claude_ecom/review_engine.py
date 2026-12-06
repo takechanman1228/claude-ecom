@@ -244,37 +244,23 @@ def _comparison_block(data_range: tuple[date, date] | None, prior_window: Period
     return {"available": False, "prior": prior, "reason": reason}
 
 
-def customer_split_comparable(data_start: date, prior_start: date, days: int) -> bool:
-    """Whether a new/returning split of a prior window may be compared with the window after it.
+def customer_split_comparison(data_start: date, prior_start: date, days: int) -> dict:
+    """Judge new/returning changes using the same history rule for query and review.
 
-    "New" means the first order *in the supplied data* falls inside the window,
-    so a window judged with little earlier data counts returning customers as
-    new. The later window always has more history than the prior one; the two
-    splits are judged comparable only when at least one window length (*days*)
-    of data precedes the prior window. Shared by ``ecom review`` and
-    ``ecom query`` so the two apply the same rule.
+    A customer who bought before the supplied data looks new in a window
+    with no prior history. Require at least one analysis window of history
+    before the comparison starts.
     """
-    return (prior_start - data_start).days >= days
-
-
-def _new_vs_returning_comparable(data_range: tuple[date, date], prior_window: PeriodRange, days: int) -> dict:
-    """Whether new/returning customer counts may be compared with the prior window.
-
-    See :func:`customer_split_comparable` for the rule. When it fails, the
-    new/returning changes are null and so is ``drivers.mix_effect``, which
-    rests on the same split.
-    """
-    history = (prior_window.start - data_range[0]).days
-    if customer_split_comparable(data_range[0], prior_window.start, days):
+    history = max(0, (prior_start - data_start).days)
+    if history >= days:
         return {"available": True, "history_days": history, "reason": None}
     reason = (
-        f"The prior {days}-day window starts {max(history, 0)} days after the first order date "
-        f"({data_range[0].isoformat()}), so customers who bought before the data starts look new there, while the "
-        f"current window has {max(history, 0) + days} days of earlier data. new_customers_change, "
-        f"returning_customers_change and drivers.mix_effect are null; at least {days} days of data before the prior "
-        "window are needed."
+        f"The comparison window starts {history} days after the start of the data {data_start.isoformat()}. "
+        f"At least {days} days of earlier data are needed to compare new and returning customers. Customers who "
+        "bought before the data starts may look new in the comparison window, so changes in those figures and "
+        "drivers.mix_effect are null."
     )
-    return {"available": False, "history_days": max(history, 0), "reason": reason}
+    return {"available": False, "history_days": history, "reason": reason}
 
 
 def _compute_period_block(
@@ -306,7 +292,7 @@ def _compute_period_block(
     if comparison["available"]:
         prior_summary = compute_period_summary(orders, prior_window, row_first_order=row_first_order)
         changes = compute_period_comparison(current_summary, prior_summary)
-        split = _new_vs_returning_comparable(data_range, prior_window, days)
+        split = customer_split_comparison(data_range[0], prior_window.start, days)
         drivers = _compute_drivers(
             current_summary,
             prior_summary,
