@@ -61,6 +61,7 @@ scripts/ecom query orders.csv --period last-month
 scripts/ecom query orders.csv --period 90d --by product --top 10
 scripts/ecom query orders.csv --period 2026-Q3 --by customer_type
 scripts/ecom query orders.csv --start 2026-01-01 --end 2026-03-31 --compare yoy --by month
+scripts/ecom query orders.csv --period 90d --metrics customers,repeat_customers,repeat_rate
 ```
 
 - `--period` takes `last-month`, `this-month`, `last-quarter`, `this-year`,
@@ -78,6 +79,9 @@ scripts/ecom query orders.csv --start 2026-01-01 --end 2026-03-31 --compare yoy 
   `category` or `customer_type` (new vs returning). With `--sort delta` the
   rows are ranked by their change against the comparison period, which shows
   what moved.
+- `--metrics` chooses the figures. The default set covers revenue, orders,
+  average order value and customers; repeat purchase, units and discounts
+  are returned only when named (or with `--metrics all`).
 - `scripts/ecom query --help` lists every metric and option.
   `scripts/ecom validate orders.csv` shows how the columns were mapped; use it
   when a load fails or a number looks wrong.
