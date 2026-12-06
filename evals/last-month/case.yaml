@@ -1,0 +1,10 @@
+schema_version: "1.1"
+name: last-month
+description: "A calendar-month question on a 90-day export must be answered exactly, from 90 days of data."
+tags: [core, question]
+expected_outcome: >-
+  States November 2026 revenue (24,242.50) and orders (355), names the month, writes no
+  report file. 0.2.0 routed calendar months through the 365-day monthly trend, which
+  needs 400 days of data.
+context:
+  scaffold_script: fixture.sh

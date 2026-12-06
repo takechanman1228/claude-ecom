@@ -1,0 +1,4 @@
+# Optional UI metadata for Codex / ChatGPT (ignored by other agents).
+interface:
+  display_name: "Ecommerce business review"
+  short_description: "Write a full business review of a store from its order data"

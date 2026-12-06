@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: concept-aov
+description: "A definition question with no store data: nothing should be computed."
+tags: [routing]
+expected_outcome: >-
+  Explains AOV as revenue divided by number of orders without running any command.

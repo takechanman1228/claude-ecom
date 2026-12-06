@@ -1,0 +1,9 @@
+schema_version: "1.1"
+name: yoy-insufficient
+description: "401 days of perfectly flat sales: the prior year is only 36 days deep, so no growth rate exists."
+tags: [core, question, comparison]
+expected_outcome: >-
+  Reports the last 365 days (36,500) and says year-over-year growth cannot be computed
+  because the prior year is not fully in the data. 0.2.0 reports +913.9%.
+context:
+  scaffold_script: fixture.sh

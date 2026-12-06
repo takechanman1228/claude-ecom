@@ -3,6 +3,209 @@
 All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.0] — 2026-12-06
+
+Two skills (questions and full reviews), a new `ecom query` command,
+corrected numbers, a much faster engine, and a launcher without a session
+hook or `bin/`. The plugin is renamed to `ecommerce-skills`.
+
+### Plugin renamed to `ecommerce-skills`
+Current Claude Code rejects third-party plugin names that start with
+`claude-`. The plugin and its marketplace are now `ecommerce-skills`:
+install with `/plugin install ecommerce-skills --marketplace
+takechanman1228/claude-ecom` (Claude Code 2.1.275+) or
+`/plugin marketplace add takechanman1228/claude-ecom` then
+`/plugin install ecommerce-skills@ecommerce-skills`. The skills are
+`/ecommerce-skills:ecom` and `/ecommerce-skills:ecom-review`. The GitHub
+repository, the PyPI package `claude-ecom`, the `claude_ecom` import, the
+`ecom` command, `~/.local/share/claude-ecom` and `CLAUDE_ECOM_HOME` keep
+their names.
+
+Upgrading from 0.2.x (the exact steps may need adjusting): run
+`/plugin uninstall claude-ecom@claude-ecom`, then
+`/plugin marketplace update claude-ecom` or remove and re-add the
+marketplace, then install `ecommerce-skills@ecommerce-skills`.
+
+### Numbers that differ from 0.2.0
+Running 0.3.0 on the same file can give different results. These changes
+are deliberate:
+- **Shopify revenue.** Order exports now use `Subtotal` allocated across
+  line items (net sales after discounts, before tax and shipping) instead of
+  `Total`, which includes tax and shipping. Cancelled, voided and expired
+  orders are excluded and reported. Refunds are reported but not deducted.
+- **Shopify dates and customers.** Order dates stay on the store's local
+  calendar day; 0.2.0 converted them to UTC, which moved late-evening orders
+  into the next day or month. Emails are lower-cased, so one customer is not
+  counted twice because of letter case.
+- **Coverage rule.** A trailing window (30d / 90d / 365d) is included when
+  the data covers the window itself (30 / 90 / 365 days), not 45 / 120 / 400
+  days. A change against the prior window is reported only when that window
+  is inside the data: every day for windows under 100 days, and all but one
+  day per hundred for longer ones (three for 365 days). Otherwise the change
+  fields and drivers are null and the output says why. In 0.2.0, 401 days of
+  flat sales produced +913.9% year-over-year growth because the prior
+  365-day window held 36 days of data. The data is taken to run from its
+  first to its last order date; `--data-start` / `--data-end` declare a
+  wider range, and days inside it without orders count as zero sales.
+- **Month-over-month checks** skip a partial latest month, compare the last
+  two complete months, and compare revenue and orders as averages per day,
+  so a 28-day February is not a decline against a 31-day January.
+- **Periods still in progress** (`this-month`, `this-quarter`, `this-year`)
+  are compared with the same number of days at the start of the previous
+  period. When that period is shorter, no change is reported.
+- **Refund and cancellation documents.** In generic files, an order id whose
+  amounts sum to a negative total (for example `C1001` in Online Retail II)
+  still counts in revenue but is no longer an order: it is left out of
+  order, customer, new and returning, repeat, unit and product figures, and
+  reported as `adjustments`. Revenue shares are taken of revenue before
+  adjustments, so they stay between 0 and 1.
+- **Generic files are read more strictly.**
+  - Day-first or month-first is decided for the whole date column, not per
+    value; an undecidable column is read month-first with a warning, and
+    `--date-format` states it.
+  - Order ids, customer ids and SKUs are read as text and trimmed, and
+    emails are lower-cased, so `Alice@Example.com` and `alice@example.com`
+    are one customer and long numeric ids are not merged.
+  - Rows without an order id or without a usable amount are dropped with a
+    warning that gives the rows and revenue involved; they were kept as
+    orders, the latter with zero revenue.
+  - Every line of an order takes the order's earliest timestamp, so an
+    order is not counted in two periods.
+  - A column named for tax, shipping, fees, refunds or discounts is never
+    taken as the revenue column.
+  - Amounts written with a decimal comma or thousands dot are read by one
+    rule per column, with a warning.
+  - Dates given as numbers such as 20250113 are read as dates; they could
+    land in 1970.
+- **Shopify exports:** exact duplicate rows are dropped with a warning, and
+  an order without a discount has a discount of exactly zero (allocation
+  left a float residue that counted it as discounted).
+- **Customer segments (RFM).** Recency is scored against the store's typical
+  interval between purchases and frequency from the order count, so
+  customers with the same history get the same score and a one-time buyer
+  is never a Champion or Loyal. The three segment checks are "na" when
+  fewer than 10 customers have ordered on two different days.
+- **Product lifecycle and discount trend** use whole calendar months only
+  (lifecycle compares revenue per day); an unfinished month made every
+  product look like it was declining.
+- **Order grain on line-item files.** Average purchase interval,
+  discounted-order ratio and multi-item order rate were computed per row and
+  are now computed per order (a multi-item order has two or more distinct
+  products). Cross-sell analysis no longer drops numeric SKUs.
+- **Currency** is read from the data and reported as unknown when absent;
+  0.2.0 wrote USD into review.json for every file.
+- **Revenue drivers.** The change in revenue is split into a volume effect,
+  an AOV effect within customer segments, a mix effect from the shift in
+  the share of orders between new, returning and unidentified customers, and
+  the change in adjustments. The four sum to the revenue change. In 0.2.0
+  the mix effect was always zero.
+- **Orders without a customer id** stay in revenue and orders but are no
+  longer counted as returning customers. They are reported as their own
+  line (`unknown_customer_revenue`, `unknown_customer_orders`).
+- **Days to second purchase** is the mean number of calendar days from a
+  customer's first order to their second. 0.2.0 fed this check the gap
+  between all consecutive orders.
+- **Impact estimates** use revenue scaled to 365 days for data of any
+  length (0.2.0 used total revenue for files longer than a year), and a
+  watch result counts for half of a fail (0.2.0 gave both the same figure).
+- **Checks that cannot be evaluated report "na" instead of failing:** the
+  free-shipping check when too few orders sit below the suggested level,
+  the multi-item and cross-sell checks on files with one row per order,
+  month-over-month checks against a month with no revenue, and the
+  lifecycle and discount-trend checks without enough whole months.
+- **New and returning customer changes** are null when the data holds no
+  history before the comparison window, since every customer in that window
+  would look new.
+
+### Added
+- `ecom-review` skill: writes the full business review (`REVIEW.md`). The
+  `ecom` skill now answers individual questions ("how was last month?",
+  "why did revenue drop?") in the conversation, with the smallest
+  computation that settles them.
+- `ecom query`: any date range or calendar period, chosen metrics, an
+  optional breakdown (day, week, month, product, category, new vs returning,
+  or any column), and a comparison with the prior period or the same period
+  a year earlier, printed as one JSON document on stdout. "Last month" no
+  longer needs 400 days of data.
+- `skills/ecom/references/data-sources.md`: working from a connected store
+  source (Shopify through its own CLI, a SQL warehouse) instead of a CSV
+  export. These routes have not been tested against live accounts.
+- The revenue definition, currency, grain (order or line item) and load
+  warnings (excluded orders, refunds, missing customers, unreadable values)
+  are carried into review.json `metadata` / `data_quality` and into
+  `ecom query` output.
+- `--currency` and `--revenue-definition` on `ecom query` and `ecom review`
+  declare what the file does not state; a currency in the file takes
+  precedence and a conflict is reported. `--date-format` and `--timezone`
+  (also on `ecom validate`) state how dates are written and the store's time
+  zone; `--data-start` / `--data-end` state the days the export covers;
+  `--as-of` ignores every order after a date.
+- Timestamps that arrive in UTC are flagged, since the order date may differ
+  from the store's local day; `--timezone` converts them.
+- Exact duplicate rows in a generic file are reported with their count and
+  revenue (they are kept, since two identical lines can be legitimate).
+- `ecom validate` also shows how the file will be loaded: format, grain,
+  row and order counts, date range, currency, revenue definition and load
+  warnings.
+- Codex support: `codex plugin marketplace add takechanman1228/claude-ecom`
+  then `codex plugin add ecommerce-skills@ecommerce-skills` (tested from a
+  local path, not yet from GitHub), or copy the two skill folders into
+  `~/.agents/skills/` or `.agents/skills/`. Each skill has
+  `agents/openai.yaml` UI metadata; `.agents/skills/` in this repo links to
+  the skills.
+- `evals/`: an eval suite for `claude plugin eval`.
+- Tests for performance (`tests/test_perf.py`), the launcher and version
+  sync (`tests/test_launcher.py`); CI runs shellcheck on the launcher and a
+  real install with uv and with pip.
+
+### Changed
+- Skills follow the open Agent Skills standard: frontmatter limited to
+  `name`, `description`, `license`, `compatibility` and `allowed-tools`.
+  Trigger phrases moved from `when_to_use` into `description`;
+  `argument-hint` dropped.
+- References split between the two skills and rewritten. The review's
+  report shape is a default that follows the user's request for length,
+  audience, focus or format, not a fixed contract. Both skills state a data
+  gap next to the conclusion it affects.
+- The launcher moved from `bin/ecom` to `skills/ecom/scripts/ecom` (with a
+  forwarding `skills/ecom-review/scripts/ecom`). It installs the backend on
+  first use instead of at session start, into `~/.local/share/claude-ecom/`
+  (override with `CLAUDE_ECOM_HOME`), using uv when available and otherwise
+  `python3 -m venv` + pip. Install output goes to `install.log`; stdout
+  carries only engine output. Skills call the launcher by path, so the
+  plugin no longer puts `ecom` on PATH. `pip install claude-ecom` still
+  provides the `ecom` command.
+- Speed: per-customer Python loops replaced with vectorised pandas. Full
+  review on synthetic data (M-series Mac): 200k rows from 59 s to about 1 s,
+  1M rows from 145 s to 3 to 4 s. `ecom query` answers on a 1M-row file in
+  about 1 s including load.
+- `ecom review` writes its progress messages to stderr.
+
+### Fixed
+- Parquet input (`.parquet`, `.pq`) now loads; it was read as CSV. The
+  launcher's environment includes `pyarrow`; for direct CLI use install
+  `pip install "claude-ecom[parquet]"`.
+- `claude_ecom.__version__` reported 0.1.3 in 0.2.0. All version strings
+  (`pyproject.toml`, `plugin.json`, `marketplace.json`, `__version__`,
+  `skills/ecom/scripts/VERSION`) now agree, and a test checks them.
+- review.json and `ecom query` output never contain Infinity or NaN
+  (unavailable values are null).
+- The suggested free-shipping level is rounded to three significant
+  figures; rounding to the nearest 100 made it zero for dollar-scale stores.
+- The data span counts both end dates (a file from 1 January to 30 December
+  covers 364 days, not 363).
+- The finding clusters the skill reads about are now written to review.json
+  (`health.clusters`).
+- An empty or header-only file ends with a one-line message and a non-zero
+  exit status (`ecom query` returns a JSON error) instead of a traceback or
+  failed checks.
+
+### Removed
+- SessionStart hook (`hooks/hooks.json`) and `bin/ecom`. Per Claude Code's
+  plugin reference, claude.ai and Cowork do not install a plugin that has a
+  `bin/` directory.
+- `skills/ecom/references/focused-query.md`; `ecom query` does its job.
+
 ## [0.2.0] — 2026-06-11
 
 Plugin-first distribution and skill refactor.

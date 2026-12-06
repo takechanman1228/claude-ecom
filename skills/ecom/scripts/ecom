@@ -1,0 +1,199 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# claude-ecom launcher: runs the Python engine, installing it on first use.
+#
+# Lives inside the skill folder so the skill works wherever an agent loads
+# it from: a Claude Code plugin install, a Codex `.agents/skills` folder, or
+# a plain checkout. Nothing runs at session start; the backend is installed
+# the first time an engine command is needed, and reinstalled when the
+# version changes.
+#
+# The Python venv lives outside the skill folder (XDG data dir) because
+# plugin install directories are replaced on every update.
+#
+# stdout belongs to the engine (`ecom query` prints JSON there). Everything
+# this script prints goes to stderr.
+#
+# Environment:
+#   CLAUDE_ECOM_HOME   data dir (default: ${XDG_DATA_HOME:-~/.local/share}/claude-ecom)
+#   CLAUDE_ECOM_NO_UV  set to 1 to use python3 -m venv + pip even if uv is installed
+#   UV_PYTHON          interpreter uv builds the venv on (default: any Python >= 3.10)
+
+log() { echo "claude-ecom: $*" >&2; }
+die() { log "$*"; exit 1; }
+
+# Resolve this script's real directory, following symlinks (a skill folder
+# may be symlinked into .agents/skills or ~/.agents/skills).
+resolve_script_dir() {
+    local src="${BASH_SOURCE[0]}" dir target
+    while [ -L "${src}" ]; do
+        dir="$(cd -P "$(dirname "${src}")" && pwd)"
+        target="$(readlink "${src}")"
+        case "${target}" in
+            /*) src="${target}" ;;
+            *) src="${dir}/${target}" ;;
+        esac
+    done
+    cd -P "$(dirname "${src}")" && pwd
+}
+
+SCRIPT_DIR="$(resolve_script_dir)"
+DATA_DIR="${CLAUDE_ECOM_HOME:-${XDG_DATA_HOME:-${HOME}/.local/share}/claude-ecom}"
+VENV_DIR="${DATA_DIR}/venv"
+STAMP_FILE="${VENV_DIR}/.claude-ecom-version"
+LOCK_DIR="${DATA_DIR}/.bootstrap.lock"
+INSTALL_LOG="${DATA_DIR}/install.log"
+LOCK_WAIT_SECONDS=300
+
+# The repo / plugin root, when this skill sits inside a full checkout or a
+# plugin install (skills/ecom/scripts -> three levels up). Empty otherwise,
+# e.g. when only the skill folders were copied into .agents/skills.
+SOURCE_ROOT=""
+if [ -f "${SCRIPT_DIR}/../../../pyproject.toml" ] && [ -d "${SCRIPT_DIR}/../../../claude_ecom" ]; then
+    SOURCE_ROOT="$(cd -P "${SCRIPT_DIR}/../../.." && pwd)"
+fi
+
+wanted_version() {
+    local v=""
+    if [ -n "${SOURCE_ROOT}" ] && [ -f "${SOURCE_ROOT}/.claude-plugin/plugin.json" ]; then
+        v="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+            "${SOURCE_ROOT}/.claude-plugin/plugin.json" | head -1)"
+    fi
+    if [ -z "${v}" ] && [ -f "${SCRIPT_DIR}/VERSION" ]; then
+        v="$(tr -d '[:space:]' < "${SCRIPT_DIR}/VERSION")"
+    fi
+    printf '%s' "${v}"
+}
+
+# Ready = the engine entry point exists and the stamp matches the wanted
+# version. The stamp is written last, so an interrupted install is not ready.
+is_ready() {
+    [ -x "${VENV_DIR}/bin/ecom" ] && [ -f "${STAMP_FILE}" ] && [ "$(cat "${STAMP_FILE}")" = "$1" ]
+}
+
+acquire_lock() {
+    local waited=0 holder
+    mkdir -p "${DATA_DIR}"
+    while ! mkdir "${LOCK_DIR}" 2>/dev/null; do
+        holder="$(cat "${LOCK_DIR}/pid" 2>/dev/null || true)"
+        if [ -n "${holder}" ] && ! kill -0 "${holder}" 2>/dev/null; then
+            # The process that held the lock is gone: take it over.
+            rm -rf "${LOCK_DIR}"
+            continue
+        fi
+        if [ "${waited}" -eq 0 ]; then
+            log "another install is in progress, waiting..."
+        fi
+        if [ "${waited}" -ge "${LOCK_WAIT_SECONDS}" ]; then
+            die "timed out waiting for another install (remove ${LOCK_DIR} if none is running)"
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+    echo "$$" > "${LOCK_DIR}/pid"
+    trap 'rm -rf "${LOCK_DIR}"' EXIT
+}
+
+release_lock() {
+    rm -rf "${LOCK_DIR}"
+    trap - EXIT
+}
+
+python_ok() {
+    command -v python3 >/dev/null 2>&1 &&
+        python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null
+}
+
+# Run an install step quietly: its output goes to the install log, and the
+# tail of the log is shown only when the step fails.
+run_logged() {
+    if ! "$@" >> "${INSTALL_LOG}" 2>&1; then
+        log "command failed: $*"
+        tail -n 20 "${INSTALL_LOG}" >&2 || true
+        log "full log: ${INSTALL_LOG}"
+        return 1
+    fi
+}
+
+install_backend() {
+    local want="$1" spec
+    # The parquet extra (pyarrow) is included so Parquet exports load too.
+    if [ -n "${SOURCE_ROOT}" ]; then
+        # Build from a private copy: setuptools writes build/ and *.egg-info
+        # next to the sources, which fails in a read-only plugin directory
+        # and races when two installs share one checkout.
+        local src_copy="${DATA_DIR}/src"
+        rm -rf "${src_copy}"
+        mkdir -p "${src_copy}"
+        cp "${SOURCE_ROOT}/pyproject.toml" "${SOURCE_ROOT}/README.md" "${src_copy}/" ||
+            die "could not copy the engine sources from ${SOURCE_ROOT}"
+        cp -R "${SOURCE_ROOT}/claude_ecom" "${src_copy}/claude_ecom" ||
+            die "could not copy the engine sources from ${SOURCE_ROOT}"
+        [ -f "${SOURCE_ROOT}/LICENSE" ] && cp "${SOURCE_ROOT}/LICENSE" "${src_copy}/"
+        spec="${src_copy}[parquet]"
+    else
+        spec="claude-ecom[parquet]==${want}"
+    fi
+
+    # A stale stamp must not survive a failed reinstall.
+    rm -f "${STAMP_FILE}"
+    : > "${INSTALL_LOG}"
+
+    if [ "${CLAUDE_ECOM_NO_UV:-}" != "1" ] && command -v uv >/dev/null 2>&1; then
+        log "installing backend ${want} with uv (one-time setup for this version)..."
+        if [ ! -x "${VENV_DIR}/bin/python" ]; then
+            run_logged uv venv --python "${UV_PYTHON:->=3.10}" "${VENV_DIR}" ||
+                die "could not create a Python 3.10+ environment with uv"
+        fi
+        run_logged uv pip install --python "${VENV_DIR}/bin/python" --reinstall-package claude-ecom "${spec}" ||
+            die "could not install ${spec} (needs network access on first run; see the log above)"
+    else
+        python_ok ||
+            die "Python 3.10+ is required (found: $(python3 --version 2>&1 || echo none)). Install it from https://python.org, or install uv (https://docs.astral.sh/uv/)"
+        log "installing backend ${want} with pip (one-time setup for this version, about a minute)..."
+        if [ ! -x "${VENV_DIR}/bin/python" ]; then
+            run_logged python3 -m venv "${VENV_DIR}" || die "could not create a virtual environment in ${VENV_DIR}"
+        fi
+        # Remove any previous copy first so a same-version reinstall is real.
+        "${VENV_DIR}/bin/python" -m pip uninstall --yes claude-ecom >> "${INSTALL_LOG}" 2>&1 || true
+        run_logged "${VENV_DIR}/bin/python" -m pip install --disable-pip-version-check "${spec}" ||
+            die "could not install ${spec} (needs network access on first run; see the log above)"
+    fi
+
+    rm -rf "${DATA_DIR}/src"
+    [ -x "${VENV_DIR}/bin/ecom" ] || die "install finished but ${VENV_DIR}/bin/ecom is missing"
+    printf '%s' "${want}" > "${STAMP_FILE}"
+    log "backend ${want} ready"
+}
+
+bootstrap() {
+    local force="${1:-}" want
+    want="$(wanted_version)"
+    [ -n "${want}" ] || die "cannot determine the wanted version (no plugin.json and no ${SCRIPT_DIR}/VERSION)"
+
+    if [ "${force}" != "force" ] && is_ready "${want}"; then
+        return 0
+    fi
+
+    acquire_lock
+    # Another process may have finished the install while we waited.
+    if [ "${force}" = "force" ] || ! is_ready "${want}"; then
+        install_backend "${want}"
+    fi
+    release_lock
+}
+
+case "${1:-}" in
+    --bootstrap-only)
+        bootstrap
+        exit 0
+        ;;
+    --force-reinstall)
+        bootstrap force
+        exit 0
+        ;;
+esac
+
+bootstrap
+exec "${VENV_DIR}/bin/ecom" "$@"

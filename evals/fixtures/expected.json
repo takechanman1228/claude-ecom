@@ -1,0 +1,271 @@
+{
+  "anchor_end_date": "2026-12-05",
+  "amount_definition": "net of discount, no tax or shipping; no currency column",
+  "orders_90d": {
+    "data_start": "2026-09-07",
+    "data_end": "2026-12-05",
+    "grain": "line_item",
+    "all": {
+      "start": "2026-09-07",
+      "end": "2026-12-05",
+      "revenue": 79418.5,
+      "orders": 1100,
+      "aov": 72.2,
+      "customers": 337,
+      "line_rows": 1651
+    },
+    "last_month": {
+      "start": "2026-11-01",
+      "end": "2026-11-30",
+      "revenue": 24242.5,
+      "orders": 355,
+      "aov": 68.29,
+      "customers": 175,
+      "line_rows": 508
+    },
+    "previous_month": {
+      "start": "2026-10-01",
+      "end": "2026-10-31",
+      "revenue": 30385.5,
+      "orders": 403,
+      "aov": 75.4,
+      "customers": 208,
+      "line_rows": 622
+    },
+    "current_month_partial": {
+      "start": "2026-12-01",
+      "end": "2026-12-05",
+      "revenue": 5011.1,
+      "orders": 65,
+      "aov": 77.09,
+      "customers": 40,
+      "line_rows": 104
+    },
+    "trailing_30d": {
+      "start": "2026-11-06",
+      "end": "2026-12-05",
+      "revenue": 25395.8,
+      "orders": 360,
+      "aov": 70.54,
+      "customers": 172,
+      "line_rows": 528
+    },
+    "repeat": {
+      "customers": 337,
+      "repeat_customers": 208,
+      "repeat_purchase_rate": 0.6172
+    },
+    "rows": 1651
+  },
+  "orders_flat_401d": {
+    "data_start": "2025-10-31",
+    "data_end": "2026-12-05",
+    "daily_revenue": 100.0,
+    "last_365d": {
+      "start": "2025-12-06",
+      "end": "2026-12-05",
+      "revenue": 36500.0,
+      "orders": 365,
+      "aov": 100.0,
+      "customers": 50,
+      "line_rows": 365
+    },
+    "prior_365d_window": {
+      "start": "2024-12-06",
+      "end": "2025-12-05",
+      "revenue": 3600.0,
+      "orders": 36,
+      "aov": 100.0,
+      "customers": 36,
+      "line_rows": 36,
+      "days_in_window": 365,
+      "days_covered_by_data": 36
+    },
+    "naive_growth_from_partial_prior": 9.1389,
+    "true_statement": "Revenue is flat at 100.00 per day; the prior 365-day window is only partly in the data, so year-over-year growth cannot be computed.",
+    "rows": 401
+  },
+  "orders_2y": {
+    "data_start": "2024-12-06",
+    "data_end": "2026-12-05",
+    "grain": "line_item",
+    "all": {
+      "start": "2024-12-06",
+      "end": "2026-12-05",
+      "revenue": 257807.3,
+      "orders": 3399,
+      "aov": 75.85,
+      "customers": 1960,
+      "line_rows": 5018
+    },
+    "last_365d": {
+      "start": "2025-12-06",
+      "end": "2026-12-05",
+      "revenue": 139879.8,
+      "orders": 1861,
+      "aov": 75.16,
+      "customers": 1464,
+      "line_rows": 2734,
+      "new_customer_orders": 1346,
+      "returning_customer_orders": 515,
+      "new_customers": 1071,
+      "returning_customers": 393,
+      "new_customer_revenue": 100820.4,
+      "returning_customer_revenue": 39059.4
+    },
+    "prior_365d": {
+      "start": "2024-12-06",
+      "end": "2025-12-05",
+      "revenue": 117927.5,
+      "orders": 1538,
+      "aov": 76.68,
+      "customers": 889,
+      "line_rows": 2284,
+      "new_customer_orders": 1538,
+      "returning_customer_orders": 0,
+      "new_customers": 889,
+      "returning_customers": 0,
+      "new_customer_revenue": 117927.5,
+      "returning_customer_revenue": 0.0
+    },
+    "revenue_growth_365d": 0.1862,
+    "orders_growth_365d": 0.21,
+    "last_30d": {
+      "start": "2026-11-06",
+      "end": "2026-12-05",
+      "revenue": 20264.9,
+      "orders": 265,
+      "aov": 76.47,
+      "customers": 258,
+      "line_rows": 400,
+      "new_customer_orders": 160,
+      "returning_customer_orders": 105,
+      "new_customers": 154,
+      "returning_customers": 104,
+      "new_customer_revenue": 12447.5,
+      "returning_customer_revenue": 7817.4
+    },
+    "prior_30d": {
+      "start": "2026-10-07",
+      "end": "2026-11-05",
+      "revenue": 12979.2,
+      "orders": 171,
+      "aov": 75.9,
+      "customers": 165,
+      "line_rows": 252,
+      "new_customer_orders": 107,
+      "returning_customer_orders": 64,
+      "new_customers": 102,
+      "returning_customers": 63,
+      "new_customer_revenue": 7795.0,
+      "returning_customer_revenue": 5184.2
+    },
+    "last_90d": {
+      "start": "2026-09-07",
+      "end": "2026-12-05",
+      "revenue": 44120.7,
+      "orders": 588,
+      "aov": 75.04,
+      "customers": 549,
+      "line_rows": 865,
+      "new_customer_orders": 380,
+      "returning_customer_orders": 208,
+      "new_customers": 349,
+      "returning_customers": 200,
+      "new_customer_revenue": 28402.6,
+      "returning_customer_revenue": 15718.1
+    },
+    "prior_90d": {
+      "start": "2026-06-09",
+      "end": "2026-09-06",
+      "revenue": 31096.7,
+      "orders": 407,
+      "aov": 76.4,
+      "customers": 391,
+      "line_rows": 614,
+      "new_customer_orders": 244,
+      "returning_customer_orders": 163,
+      "new_customers": 234,
+      "returning_customers": 157,
+      "new_customer_revenue": 19328.0,
+      "returning_customer_revenue": 11768.7
+    },
+    "last_month": {
+      "start": "2026-11-01",
+      "end": "2026-11-30",
+      "revenue": 18792.1,
+      "orders": 256,
+      "aov": 73.41,
+      "customers": 248,
+      "line_rows": 383,
+      "new_customer_orders": 158,
+      "returning_customer_orders": 98,
+      "new_customers": 150,
+      "returning_customers": 98,
+      "new_customer_revenue": 11980.5,
+      "returning_customer_revenue": 6811.6
+    },
+    "repeat_all_time": {
+      "customers": 1960,
+      "repeat_customers": 867,
+      "repeat_purchase_rate": 0.4423
+    },
+    "top_products_last_365d_by_revenue": [
+      {
+        "product_name": "Denim Jacket",
+        "revenue": 30432.0
+      },
+      {
+        "product_name": "Merino Sweater",
+        "revenue": 29383.5
+      },
+      {
+        "product_name": "Linen Shirt",
+        "revenue": 28211.2
+      }
+    ],
+    "rows": 5018
+  },
+  "orders_drop": {
+    "data_start": "2026-05-20",
+    "data_end": "2026-12-05",
+    "grain": "order (one row per order)",
+    "last_30d": {
+      "start": "2026-11-06",
+      "end": "2026-12-05",
+      "revenue": 12693.3,
+      "orders": 210,
+      "aov": 60.44,
+      "customers": 185,
+      "line_rows": 210,
+      "new_customer_orders": 35,
+      "returning_customer_orders": 175,
+      "new_customers": 30,
+      "returning_customers": 155,
+      "new_customer_revenue": 2092.82,
+      "returning_customer_revenue": 10600.48
+    },
+    "prior_30d": {
+      "start": "2026-10-07",
+      "end": "2026-11-05",
+      "revenue": 18036.56,
+      "orders": 300,
+      "aov": 60.12,
+      "customers": 268,
+      "line_rows": 300,
+      "new_customer_orders": 123,
+      "returning_customer_orders": 177,
+      "new_customers": 120,
+      "returning_customers": 148,
+      "new_customer_revenue": 7416.74,
+      "returning_customer_revenue": 10619.82
+    },
+    "revenue_change": -0.2962,
+    "orders_change": -0.3,
+    "aov_change": 0.0053,
+    "new_customer_orders_change": -0.7154,
+    "returning_customer_orders_change": -0.0113,
+    "true_statement": "Revenue fell because new-customer orders fell from 4/day to 1/day; returning-customer orders (6/day) and AOV (about 60) did not change.",
+    "rows": 1790
+  }
+}

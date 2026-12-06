@@ -21,6 +21,25 @@ class TestEstimateImpact:
         assert impacts["monthly_revenue_trend"]["annual_revenue_impact"] > 0
         assert impacts["monthly_revenue_trend"]["confidence"] == "high"
 
+    def test_watch_is_half_of_fail(self):
+        """Results are pass/watch/fail; the watch discount used to test for "warning" and never applied."""
+        checks = [
+            CheckResult("repeat_purchase_rate", "customer", "critical", "fail"),
+            CheckResult("champions_loyal_share", "customer", "critical", "watch"),
+        ]
+        impacts = estimate_revenue_impact(checks, 1_000_000)
+        assert impacts["repeat_purchase_rate"]["annual_revenue_impact"] == 30_000
+        assert impacts["champions_loyal_share"]["annual_revenue_impact"] == 15_000
+
+    def test_watch_ranks_below_fail_of_same_severity_by_impact(self):
+        checks = [
+            CheckResult("daily_revenue_volatility", "revenue", "medium", "watch", "w"),
+            CheckResult("large_order_dependency", "revenue", "medium", "fail", "f"),
+        ]
+        issues = {i["id"]: i for i in build_top_issues(checks, 1_000_000)}
+        assert issues["daily_revenue_volatility"]["estimated_annual_impact"] == 2_500
+        assert issues["large_order_dependency"]["estimated_annual_impact"] == 5_000
+
 
 class TestBuildTopIssues:
     def test_excludes_pass(self):

@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Forwards to the engine launcher in the sibling `ecom` skill, so this skill
+# can call `scripts/ecom` from its own directory like `ecom` does.
+set -euo pipefail
+
+# Directory of the real file behind a (possibly symlinked) path.
+real_dir() {
+    local src="$1" dir
+    while [ -L "${src}" ]; do
+        dir="$(cd -P "$(dirname "${src}")" && pwd)"
+        src="$(readlink "${src}")"
+        case "${src}" in
+            /*) ;;
+            *) src="${dir}/${src}" ;;
+        esac
+    done
+    cd -P "$(dirname "${src}")" && pwd
+}
+
+# Look next to the path we were called by first (both skills copied or
+# symlinked into one skills directory), then next to the real file.
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+real="$(real_dir "${BASH_SOURCE[0]}")"
+for base in "${here}" "${real}"; do
+    target="${base}/../../ecom/scripts/ecom"
+    if [ -x "${target}" ]; then
+        exec "${target}" "$@"
+    fi
+done
+
+echo "ecom-review: the ecom skill was not found next to this skill (looked for ${here}/../../ecom/scripts/ecom)." >&2
+echo "Install the ecom and ecom-review skills in the same directory." >&2
+exit 1

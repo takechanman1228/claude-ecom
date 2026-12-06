@@ -47,7 +47,7 @@ def _check_specific_impact(c: CheckResult, annual_revenue: float) -> float | Non
 
 
 def estimate_revenue_impact(check_results: list[CheckResult], annual_revenue: float) -> dict:
-    """Estimate revenue impact of fixing FAIL/WARNING checks.
+    """Estimate revenue impact of fixing fail/watch checks.
 
     Uses check-specific formulas when available, falling back to
     severity-based heuristics.
@@ -73,9 +73,9 @@ def estimate_revenue_impact(check_results: list[CheckResult], annual_revenue: fl
             est = specific
             confidence = "high"
         else:
-            # Fallback: severity-based estimate
+            # Fallback: severity-based estimate; a "watch" is half a "fail"
             pct = severity_pct.get(c.severity.lower(), 0.005)
-            if c.result.lower() == "warning":
+            if c.result.lower() == "watch":
                 pct *= 0.5
             est = annual_revenue * pct
             confidence = (

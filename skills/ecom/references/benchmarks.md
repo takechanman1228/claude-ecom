@@ -8,6 +8,12 @@ This file contains pass/watch/fail thresholds, benchmark ranges, seasonal calend
 
 **Discount rate methodology:** The discount rate KPI (avg_discount_rate_trend) measures the store's average realized discount rate across all orders in the review period -- not peak promotional markdown depth during events. Rationale sections reference peak event depths (e.g., holiday, BFCM) for context on consumer expectations, but these peaks are distinct from the year-round average that triggers pass/watch/fail.
 
+**Currency:** AOV thresholds and ranges are US-dollar figures for stores selling mainly in the US market. For a store reporting in another currency, do not compare its AOV with these numbers directly or convert them at an exchange rate and treat the result as a threshold; price levels differ by market. Use the store's own AOV trend instead, and cite these figures only as orientation, with the currency difference stated.
+
+**Observation window:** Repeat Purchase Rate grows with the length of history, because customers need time to come back. The thresholds assume roughly a year of orders. On a shorter export the rate reads lower for that reason alone, so say how much history the figure covers before comparing it with a threshold.
+
+**How to cite:** These are rough industry ranges assembled from public benchmark reports, not measurements of the user's store or its direct competitors. Present them as ranges, name the vertical you assumed, and ask which vertical applies when it is not clear from the products.
+
 ---
 
 ## Fashion & Apparel

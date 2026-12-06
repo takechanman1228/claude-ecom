@@ -8,7 +8,7 @@
 
 [![PyPI Downloads](https://static.pepy.tech/personalized-badge/claude-ecom?period=total&units=INTERNATIONAL_SYSTEM&left_color=BLACK&right_color=GREEN&left_text=Downloads)](https://pepy.tech/projects/claude-ecom)
 
-Turn order/sales CSV into a business review — KPI decomposition, prioritized findings, and concrete next actions. One command.
+Ask questions about your store's order data, or turn it into a full business review — KPI decomposition, prioritized findings, and concrete next actions.
 
 <p align="center">
   <img src="assets/claude_ecom_demo.gif" alt="claude-ecom demo" width="100%">
@@ -24,110 +24,130 @@ Turn order/sales CSV into a business review — KPI decomposition, prioritized f
 
 ## Quick Start
 
-Install as a Claude Code plugin:
+The plugin is published as `ecommerce-skills`. Install it in Claude Code (2.1.275 or later):
+
+```
+/plugin install ecommerce-skills --marketplace takechanman1228/claude-ecom
+```
+
+On older versions:
 
 ```
 /plugin marketplace add takechanman1228/claude-ecom
-/plugin install claude-ecom@claude-ecom
+/plugin install ecommerce-skills@ecommerce-skills
 ```
 
-Then drop your orders CSV into the project and run:
+Then put your orders CSV in the project and ask about it. There is no setup step: the first question installs the Python backend into a private environment (`~/.local/share/claude-ecom/`, or `CLAUDE_ECOM_HOME` if set), which takes up to a minute. Requires: Claude Code (or Codex, see below), and Python 3.10+ or [uv](https://docs.astral.sh/uv/), which is used when installed.
 
-```
-/claude-ecom:ecom review
-```
+## Usage
 
-The Python backend installs itself into a private venv
-(`~/.local/share/claude-ecom/`) on session start and survives plugin
-updates. Requires: Claude Code, Python 3.10+
+### Ask a question
 
-### CLI only (no Claude Code)
+Ask in plain language, or start with `/ecommerce-skills:ecom`:
 
-The compute engine works standalone — it generates `review.json` and a
-basic report, without the narrative layer:
+- "How was last month?"
+- "Why did revenue drop in October?"
+- "What are our best sellers this quarter, and what moved most?"
+- "How is repeat purchase over the last 90 days?"
 
-```bash
-pip install claude-ecom
-ecom review orders.csv
-```
+The `ecom` skill runs the one computation that answers the question and replies in the conversation, with the period, the revenue definition, the currency, and any gap in the data next to the conclusion it affects. No report file is written.
 
-### Migrating from v0.1.x (curl installer)
+### Full business review
 
-Versions up to 0.1.3 installed via `install.sh` into `~/.claude/skills/ecom`.
-That copy will conflict with the plugin (duplicate skills). Remove it:
-
-```bash
-rm -rf ~/.claude/skills/ecom
-```
-
-## What You Get
-
-A single `REVIEW.md` that reads like a consultant wrote it:
-
+Ask for "a business review of orders.csv", or run `/ecommerce-skills:ecom-review`. The `ecom-review` skill writes `REVIEW.md`. An excerpt:
 
 ```
 # Business Review
 > Revenue reached $9.37M for the year, essentially flat YoY (-1.7%), despite strong
 > short-term momentum — the last 90 days surged 84% and November posted +28.5%,
 > both driven by Q4 seasonal demand rather than structural growth. The flat annual...
-```
 
-```
            30d Pulse       90d Momentum     365d Structure
 Revenue    $1.47M (+ 28%)  $3.73M (+ 84%)   $9.37M (= -2%)
 Orders     3,499 (+ 26%)   8,814 (+ 60%)    24,812 (- 11%)
 AOV        $419 (+ 2%)     $424 (+ 15%)     $378 (+ 10%)
 Customers  1,676 (+ 11%)   2,918 (+ 51%)    4,296 (= flat)
-...
 ```
-```
-Revenue $9.37M (YoY: -1.7%)
-├── 🔴 New Customer Revenue $1.45M (15.5%)
-│   ├── New Customers: 1,559 (-57.8%)
-│   └── New Customer AOV: $305
-└── 🟢 Existing Customer Revenue $7.92M (84.5%)
-    ├── Returning Customers: 2,737 (+345%)
-    ├── Returning AOV: $395
-    └── Repeat Purchase Rate: 75.4%
-```
-Executive summary → Multi-horizon dashboard → KPI trees with 🔴/🟢 signals → Findings with "what / why / what to do" → Prioritized action plan with deadlines, success metrics, and guardrails.
+
+By default: executive summary → one section per 30d / 90d / 365d window, with KPI trees (new vs returning customers) and 🔴/🟡/🟢 signals → findings with "what / why / what to do" → action plan with success metrics → data notes. Ask for a different length, audience, focus or format and the review follows the request.
 [See a full example output →](examples/online-retail-ii/REVIEW.md)
 
+### CLI only (no agent)
 
-## Commands
+The compute engine works on its own and prints the numbers without the narrative:
 
-| Command | Description |
-|---------|-------------|
-| `/claude-ecom:ecom review` | Full business review — auto-selects 30d / 90d / 365d |
-| `/claude-ecom:ecom review 30d` / `90d` / `365d` | Focus on a specific period |
-| `/claude-ecom:ecom review How's retention?` | Ask a question instead of a full report |
+```bash
+pip install claude-ecom
+ecom query orders.csv --period last-month                 # one period vs the prior one, as JSON
+ecom query orders.csv --period 2026-Q3 --compare yoy --by product
+ecom review orders.csv                                    # writes review.json (30d / 90d / 365d)
+ecom validate orders.csv                                  # shows how the file will be read
+```
 
-You can also just ask in plain language — "review my store", "how was
-last month?" — and Claude invokes the skill automatically.
+`ecom query` takes any date range (`--start` / `--end`) or period (`last-month`, `2026-03`, `2026-Q1`, `90d`, ...), a list of metrics, an optional breakdown (`--by day|week|month|product|category|customer_type|<column>`) and a comparison (`--compare prior|yoy|none`). Run `ecom query --help` for every metric and option.
+
+`ecom validate` prints the column mapping, the grain (order or line item), the date range, the currency, the revenue definition and any load warnings. When the file does not state a fact, state it yourself; `ecom query` and `ecom review` take the same options:
+
+| Option | States |
+|---|---|
+| `--currency JPY` | the currency of the amounts |
+| `--revenue-definition "Net sales after discounts, before tax and shipping"` | what the amount column includes |
+| `--date-format dayfirst` (or `monthfirst`, or a strptime pattern) | how dates such as `05/01/2025` are written |
+| `--timezone America/New_York` | the store's time zone, for timestamps that carry a UTC offset |
+| `--data-start 2025-01-01`, `--data-end 2025-12-31` | the days the export covers, when it is wider than the first and last order |
+| `--as-of 2025-11-30` | a cut-off: later orders are ignored everywhere |
+
+`--date-format` and `--timezone` also work on `ecom validate`.
 
 ## Input
 
-Any e-commerce/retail orders CSV works. 
+Any e-commerce/retail orders CSV works, with one row per order or per line item. Parquet files (`.parquet`, `.pq`) work too: the plugin's private environment includes pyarrow, and for direct CLI use it comes with `pip install "claude-ecom[parquet]"`.
 
 Required columns: order ID, order date, customer ID or email, revenue (after discounts, before tax/shipping).
-Optional (enables deeper analysis): quantity, SKU or product name, discount amount. In many cases, column names don't need to match exactly.
+Optional (enables deeper analysis): quantity, SKU or product name, category, discount amount, currency. In many cases, column names don't need to match exactly.
 
+Shopify order exports are recognised as they are: revenue is net sales (Subtotal, after discounts, before tax and shipping), cancelled, voided and expired orders are excluded, and refunds are reported but not deducted. The currency is read from the data; without a currency column it is reported as unknown unless you state it, never assumed.
+
+In other files, a refund or cancellation recorded as its own document with a negative total (for example `C1001`) counts in revenue but is not an order: it is left out of order, customer, repeat and product figures and reported as `adjustments`.
+
+**Connected data sources.** Without a file, the `ecom` skill can work from a connected store source — Shopify through its own CLI, or a SQL warehouse — using aggregates for simple totals and pulling order rows into a local file when the question needs them ([data-sources.md](skills/ecom/references/data-sources.md)). These routes have not been tested against live accounts yet.
 
 ## How It Works
 
 ```
-Orders CSV → Python engine → review.json → Claude → REVIEW.md
+Orders CSV → Python engine → ecom query (JSON)  → agent → answer in the conversation
+                           → ecom review (review.json) → agent → REVIEW.md
 ```
 
-Python computes every KPI and runs health checks. Claude reads the structured output and writes the business narrative. Numbers are precise because Python owns them. Interpretation is sharp because Claude owns that.
+Python computes every KPI and runs the health checks. The agent decides what to compute, reads the structured output and writes the explanation; it does not estimate a number the engine can compute.
 
+A change against an earlier period is reported only when that period is inside the data: every day for periods under 100 days, and all but one day per hundred for longer ones (three days for a 365-day window). Otherwise the change is left out and the output says why, instead of turning missing days into a growth rate. The data is taken to run from its first to its last order date; `--data-start` and `--data-end` declare a wider range, and days inside it without orders then count as zero sales.
 
+## Codex
+
+The skills follow the open [Agent Skills](https://agentskills.io) format, so they also work in Codex:
+
+```bash
+codex plugin marketplace add takechanman1228/claude-ecom
+codex plugin add ecommerce-skills@ecommerce-skills
+```
+
+Or copy (or symlink) `skills/ecom` and `skills/ecom-review` side by side into `~/.agents/skills/` or a repository's `.agents/skills/`. Installed that way, the launcher installs the backend from PyPI (`claude-ecom` at the skills' version). The plugin route has been tested from a local checkout, not yet from GitHub.
+
+## Upgrading
+
+- **From 0.2.x:** the plugin was renamed from `claude-ecom` to `ecommerce-skills`. Run `/plugin uninstall claude-ecom@claude-ecom`, then `/plugin marketplace remove claude-ecom`, then the install line above (the exact steps may need adjusting for your Claude Code version). Numbers on Shopify exports, comparison windows and some order-level checks differ from 0.2.0 (see [CHANGELOG](CHANGELOG.md)). The plugin no longer puts `ecom` on your PATH; use `pip install claude-ecom` for the CLI.
+- **From 0.1.x (curl installer):** that copy in `~/.claude/skills/ecom` conflicts with the plugin. Remove it with `rm -rf ~/.claude/skills/ecom`.
 
 ## Example
 
 Tested on [Online Retail II](https://archive.ics.uci.edu/dataset/502/online+retail+ii) (UCI, CC BY 4.0) — a real UK retailer with ~1M transactions over 2 years.
 
 [See the full report →](examples/online-retail-ii/REVIEW.md) | [Try it yourself →](examples/online-retail-ii/)
+
+## Development
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for tests, the eval suite (`evals/`) and live plugin testing.
 
 ## Roadmap
 
