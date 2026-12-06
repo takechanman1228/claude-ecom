@@ -27,11 +27,13 @@ the messages then end with "(partial month excluded)". The two months must
 both be whole and next to each other on the calendar; when they are not, all
 three checks are `na` and give the same reason in their messages.
 
-Refund and cancellation documents that carry their own order id are
-adjustments (`metadata.adjustment_definition`). They count in revenue, but no
-check treats them as orders or customers: order counts, AOV, repeat
-purchases, intervals, segments, discounts and the product checks leave them
-out, and the shares below are taken of revenue before adjustments.
+Adjustments include post-order activity in sale files and refund or
+cancellation documents in generic files. They count in revenue on their
+recorded dates. Order counts, AOV, repeat purchases, intervals, customer
+segments, discounts and basket checks use purchase rows. Product revenue
+checks include attributable post-order activity from sale files. Product
+revenue concentration is undefined if a product has negative net revenue
+or the total is nonpositive.
 
 `severity` (critical, high, medium) is the engine's view of how much a
 failing check matters. It orders `health.top_issues` (fail ahead of watch

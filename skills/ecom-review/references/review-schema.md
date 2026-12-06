@@ -21,12 +21,12 @@ never a guess. Do not invent data that is not here.
     "total_orders": 5784,                // includes orders with no customer id; adjustments are not orders
     "total_customers": 2765,             // distinct customer ids; orders with no customer id add none
     "total_revenue": 1383651,            // includes revenue from orders with no customer id, and adjustments
-    "total_adjustments": -12400,         // refund or cancellation documents with their own order id (0 when none)
-    "adjustment_count": 31,              // how many such documents
+    "total_adjustments": -12400,         // value of post-order rows or legacy adjustment documents (0 when none)
+    "adjustment_count": 31,              // distinct order ids on adjustment rows
     "currency": "JPY",                   // ISO code | "mixed" | null (unknown — do not assume one)
     "revenue_basis": "net_sales",        // "net_sales" | "net_sales_incl_tax" | "quantity_x_price" | "declared" | "as_supplied"
     "revenue_definition": "Net sales after discounts, before tax and shipping",
-    "grain": "line_item",                // "line_item" (several rows per order) | "order"
+    "grain": "line_item",                // "line_item", "order" or "sale"
     "new_customer_definition": "First order in the supplied data falls inside the period",
     "adjustment_definition": "Rows of order ids whose amounts sum to a negative total: ..."
   },
@@ -81,7 +81,7 @@ never a guess. Do not invent data that is not here.
       "summary": {
         "revenue": 96800,               // net of adjustments: 98,000 of orders less 1,200 of refunds
         "revenue_change": -0.003,       // vs prior 30d; null when comparison.available is false
-        "adjustments": -1200,           // refund or cancellation documents in the window (0 when none)
+        "adjustments": -1200,           // adjustments booked in the window (0 when none)
         "orders": 412,                  // adjustments are not orders
         "orders_change": -0.03,
         "aov": 238,                     // revenue before adjustments / orders (98,000 / 412); null without orders
@@ -114,7 +114,7 @@ never a guess. Do not invent data that is not here.
         "volume_effect": -3000,         // change in order count, valued at the prior AOV
         "mix_effect": 1900,             // shift in the share of orders between new, returning and no-customer-id orders; can be null
         "aov_effect": 1000,             // change in AOV within those segments
-        "adjustment_effect": -200       // change in adjustments (refunds booked) between the windows; 0 when there are none
+        "adjustment_effect": -200       // change in adjustments between the windows; 0 when there are none
       },
       "new_vs_returning_comparison": {  // can new/returning counts be compared? null when comparison.available is false
         "available": true,
@@ -281,29 +281,34 @@ never a guess. Do not invent data that is not here.
   discounts, tax and shipping unknown) and `"declared"` (the definition the
   user gave, not checked by the loader). `"net_sales_incl_tax"` is net sales
   with tax included in the prices.
-- `grain` tells you whether rows are line items or orders. Orders, AOV and
-  repeat purchase are always order-level in this file regardless of grain.
+- `grain` identifies line items, orders or sales. Orders, AOV and repeat
+  purchase are always computed per order. For sale files, `source_format`
+  and `timezone` describe the origin of the data and the local event dates.
 - New vs returning follows `new_customer_definition`: history before
   `data_start` is invisible, so with a recent `data_start` long-standing
   customers appear as new.
-- `first_order_date` and `last_order_date` are the orders actually in the
-  analysis; they differ from `data_start` and `data_end` only when a range
-  was declared or `--as-of` ends the data after its last order.
+- In sale files, `first_order_date` and `last_order_date` identify the
+  first and last purchase dates in the analysis. Coverage includes all dated
+  events. Post-order activity, declared coverage or `--as-of` can extend
+  `data_end` beyond the last purchase.
 
-**Adjustments (refunds and cancellations with their own order id)**
+**Adjustments**
 
-- An order id whose rows sum to a negative amount is an adjustment: a
-  refund, return or cancellation document recorded under its own id (for
-  example `C1001`), as defined in `metadata.adjustment_definition`.
-  Adjustments are part of `revenue`, so revenue is net of them, and their
-  total is reported on its own: `metadata.total_adjustments`,
-  `summary.adjustments` and `kpi_tree.adjustments` (zero when there are
-  none), and `adjustments` in each `monthly_trend` month.
-- They are not orders: `orders`, `customers`, new and returning counts,
-  repeat purchase, purchase intervals, segments, units and every product
-  analysis leave them out. `aov` is revenue before adjustments divided by
-  orders, so a refund does not lower the value of the orders that were
-  placed.
+- A sale file uses `row_type`: `purchase` rows record the original
+  purchase, and `post_order` rows record refunds, returns and edits on their
+  event dates. Both can share an order id. A generic file can instead
+  flag refund and cancellation documents with `is_adjustment`. The loader
+  infers this flag from negative order totals when neither column is supplied.
+- Adjustments count in revenue and are shown in `metadata.total_adjustments`,
+  `summary.adjustments`, `kpi_tree.adjustments` and each month in
+  `monthly_trend`. `adjustment_count` counts distinct order ids on adjustment
+  rows.
+- Orders, customers, first purchase dates, repeat purchase, purchase intervals,
+  units and baskets use purchase rows. AOV divides purchase revenue by
+  orders. Sale files include post-order amounts in product revenue based on
+  the recorded product. Legacy adjustment documents contribute only to
+  overall revenue and adjustment figures.
+
 - In `kpi_tree`, new + returning + unknown customer revenue + `adjustments`
   equals `summary.revenue`. The three revenue shares are taken of revenue
   before adjustments, so they lie between 0 and 1 and add up to 1. They are
