@@ -136,8 +136,7 @@ GENERIC_ORDER_REQUIRED = {"order_id", "order_date", "amount", "customer_id"}
 GENERIC_PRODUCT_REQUIRED = {"product_id", "name", "price", "category"}
 GENERIC_INVENTORY_REQUIRED = {"sku", "quantity_on_hand"}
 
-# Currencies whose minor unit has three decimals (ISO 4217); all others are
-# rounded to cents when Shopify's Subtotal is split across line items.
+# Currencies whose minor unit has three decimals (ISO 4217).
 _THREE_DECIMAL_CURRENCIES = {"BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND"}
 # Currencies without a minor unit: a separator in "¥1,000" can only group thousands.
 _ZERO_DECIMAL_CURRENCIES = {
@@ -746,8 +745,15 @@ def _add_warning(warnings: list[dict], type_: str, message: str) -> None:
     warnings.append({"type": type_, "message": message})
 
 
+def currency_decimals(currency: str | None) -> int:
+    """Decimal places of the currency's minor unit, with two as the display default."""
+    if currency in _ZERO_DECIMAL_CURRENCIES:
+        return 0
+    return 3 if currency in _THREE_DECIMAL_CURRENCIES else 2
+
+
 def _fmt_money(value: float, currency: str | None = None) -> str:
-    text = f"{value:,.2f}"
+    text = f"{value:,.{currency_decimals(currency)}f}"
     return f"{text} {currency}" if currency and currency != "mixed" else text
 
 
@@ -864,9 +870,7 @@ def _codes_to_values(values_u: np.ndarray, codes: np.ndarray, index, keep_int: b
     return pd.Series(floats[codes], index=index)
 
 
-def _parse_numbers(
-    series: pd.Series, column: str = "value", integers: bool = False, zero_decimal: bool = False
-) -> _Numbers:
+def _parse_numbers(series: pd.Series, column: str = "value", integers: bool = False, decimals: int = 2) -> _Numbers:
     """Parse a column of numbers written as text, deciding the separators for the whole column.
 
     Currency symbols, ISO codes, spaces, accounting negatives ``(12.50)`` and
@@ -881,8 +885,9 @@ def _parse_numbers(
     * no evidence but values such as ``1.234`` / ``1,234`` that fit both: a
       single separator followed by three digits is read as a thousands
       separator (``1.234`` -> 1234), with a note saying so. In a currency
-      without decimals (``zero_decimal``, or a ¥ / ₩ / ₫ sign in the values)
-      that is the only possible reading, so there is no note.
+      without decimals (or a ¥ / ₩ / ₫ sign in the values), that is the
+      only possible reading. For a three-decimal currency, prefer the decimal
+      reading unless other values establish the separator convention.
 
     With ``integers`` a column of whole numbers without gaps stays int64.
     """
@@ -899,7 +904,7 @@ def _parse_numbers(
         return _flags(values.str.fullmatch(pattern))
 
     # Fast path: plain numbers with no value that could be a thousands-dot number.
-    if fm(u, _NUM_PLAIN).all() and not fm(u, _NUM_DOT3).any():
+    if fm(u, _NUM_PLAIN).all() and (decimals == 3 or not fm(u, _NUM_DOT3).any()):
         values_u = pd.to_numeric(u).to_numpy()
         return _Numbers(_codes_to_values(values_u, codes, series.index, integers), n_missing=n_missing)
 
@@ -949,9 +954,11 @@ def _parse_numbers(
     elif us_only.any():
         reading = "us"
     elif (dot3.any() or comma3.any()) and (
-        zero_decimal or _flags(u.str.contains("|".join(_ZERO_DECIMAL_SYMBOLS), regex=True)).any()
+        decimals == 0 or _flags(u.str.contains("|".join(_ZERO_DECIMAL_SYMBOLS), regex=True)).any()
     ):
         reading = "grouped"  # no decimals in this currency: every separator groups thousands
+    elif decimals == 3:
+        reading = "eu" if comma3.any() and not dot3.any() else "us"
     elif dot3.any() and not comma3.any():
         reading = "eu"
         example = first(dot3)
@@ -1668,7 +1675,8 @@ def _find_currency_column(df: pd.DataFrame) -> str | None:
 
 
 def _currency_codes(series: pd.Series) -> pd.Series:
-    codes = _text(series).str.upper()
+    codes = _text(series)
+    codes = codes.mask(codes.isin(_MISSING_TOKENS)).str.upper()
     return codes.where(_flags(codes.str.fullmatch(r"[A-Z]{3}")))
 
 
@@ -1696,22 +1704,65 @@ def _resolve_currency(df: pd.DataFrame, warnings: list[dict]) -> tuple[pd.DataFr
         return df, None
     if len(present) == 1:
         return df, present[0]
-    parts = []
-    grouped = df.groupby("currency", dropna=True)
-    amounts = grouped["amount"].sum() if "amount" in df.columns else None
-    orders = grouped["order_id"].nunique() if "order_id" in df.columns else grouped.size()
-    for code in present:
-        amount_txt = f" {amounts[code]:,.2f}" if amounts is not None else ""
-        parts.append(f"{code}{amount_txt} ({int(orders[code]):,} orders)")
-    _add_warning(
-        warnings,
-        "mixed_currency",
-        "The file holds several currencies: "
-        + "; ".join(parts)
-        + ". Amounts are not converted, so totals across currencies are not meaningful; "
-        "analyse one currency at a time.",
-    )
+    _add_warning(warnings, "mixed_currency", str(MixedCurrencyError(_currency_breakdown(df))))
     return df, "mixed"
+
+
+def _currency_breakdown(orders: pd.DataFrame) -> list[dict]:
+    if orders.empty or "currency" not in orders:
+        return []
+    sale_id = orders["order_id"]
+    if "is_adjustment" in orders:
+        sale_id = sale_id.mask(orders["is_adjustment"].fillna(False))
+    grouped = (
+        orders.assign(_sale_id=sale_id)
+        .groupby("currency", dropna=False, sort=True)
+        .agg(rows=("order_id", "size"), orders=("_sale_id", "nunique"), amount=("amount", "sum"))
+    )
+    return [
+        {
+            "currency": str(code) if pd.notna(code) else None,
+            "rows": int(row.rows),
+            "orders": int(row.orders),
+            "amount": round(float(row.amount), currency_decimals(code)),
+        }
+        for code, row in grouped.iterrows()
+    ]
+
+
+class MixedCurrencyError(ValueError):
+    def __init__(self, currencies: list[dict]):
+        self.currencies = currencies
+        parts = []
+        for row in currencies:
+            code = row["currency"] or "Unknown"
+            if row["amount"] is None:
+                parts.append(f"{code} ({row['rows']:,} source rows): amount and orders unavailable ({row['reason']})")
+            else:
+                amount = f"{row['amount']:,.{currency_decimals(code)}f}"
+                parts.append(f"{code} {amount} ({row['orders']:,} orders) from {row['rows']:,} usable rows")
+        detail = " " + "; ".join(parts) + "." if parts else ""
+        super().__init__(f"The file holds several currencies.{detail} Use --only-currency CODE to analyse one.")
+
+
+def require_single_currency(orders: pd.DataFrame) -> None:
+    if orders.attrs.get("currency") == "mixed" or ("currency" in orders and orders["currency"].nunique() > 1):
+        raise MixedCurrencyError(orders.attrs.get("currency_breakdown") or _currency_breakdown(orders))
+
+
+def _file_currency_codes(df: pd.DataFrame, fmt: str, column: str) -> pd.Series:
+    codes = _currency_codes(df[column])
+    if not codes.isna().any() or not codes.notna().any():
+        return codes
+    names = {str(c).strip().lower(): c for c in df.columns}
+    aliases = ("name",) if fmt == "shopify" else _ORDER_COLUMN_ALIASES["order_id"]
+    id_column = next((names[alias] for alias in aliases if alias in names), None)
+    if id_column is None:
+        return codes
+    ids = _text(df[id_column])
+    ids = ids.mask(ids.isin(_MISSING_TOKENS))
+    grouped = codes.groupby(ids, sort=False)
+    return codes.fillna(grouped.transform("first").where(grouped.transform("nunique").eq(1)))
 
 
 # ---------------------------------------------------------------------------
@@ -1720,20 +1771,31 @@ def _resolve_currency(df: pd.DataFrame, warnings: list[dict]) -> tuple[pd.DataFr
 
 
 def _round_allocation(
-    raw: pd.Series, target: pd.Series, keys: pd.Series, allocated: np.ndarray, scale: np.ndarray
+    raw: pd.Series, target: pd.Series, df: pd.DataFrame, allocated: np.ndarray, scale: int
 ) -> pd.Series:
-    """Round line amounts to the currency's minor unit so each order's lines sum exactly to its target.
-
-    The rounding difference (a cent or two) goes to the order's largest line.
-    """
+    """Allocate whole minor units by largest remainder, breaking ties by line fields."""
     units = np.round(raw * scale)
     if allocated.any():
-        target_units = np.round(target * scale)
-        line_units = units.where(allocated)
-        diff = (target_units - line_units.groupby(keys, sort=False).transform("sum")).where(allocated, 0.0)
-        largest = raw[allocated].groupby(keys[allocated], sort=False).idxmax()
-        is_largest = raw.index.isin(largest.to_numpy())
-        units = units + np.where(is_largest & allocated, diff.fillna(0.0), 0.0)
+        keys = df.loc[allocated, "order_id"]
+        quota = raw[allocated].abs() * scale
+        base = np.floor(quota)
+        target_units = np.round(target[allocated].abs() * scale)
+        remaining = target_units - base.groupby(keys, sort=False).transform("sum")
+        unassigned = remaining.gt(0)
+        assigned = base
+        if unassigned.any():
+            tie_fields = [
+                c for c in ("sku", "product_name", "quantity", "item_price", "line_discount", "vendor") if c in df
+            ]
+            candidates = quota.index[unassigned]
+            ranked = (
+                df.loc[candidates, tie_fields]
+                .assign(_remainder=quota - base)
+                .sort_values(["_remainder", *tie_fields], ascending=[False, *([True] * len(tie_fields))], kind="stable")
+            )
+            rank = ranked.groupby(keys, sort=False).cumcount().reindex(keys.index)
+            assigned = base + (rank < remaining)
+        units.loc[allocated] = assigned * np.sign(target[allocated])
     return units / scale
 
 
@@ -1813,7 +1875,7 @@ def _normalise_shopify_orders(
     * sets ``amount`` to **net sales after discounts, before tax and
       shipping**: each order's ``Subtotal`` allocated to its line items in
       proportion to ``Lineitem price × Lineitem quantity`` (less any
-      ``Lineitem discount``), rounded to the cent so line amounts sum exactly
+      ``Lineitem discount``), rounded to the minor unit so line amounts sum exactly
       to the order's Subtotal;
     * sets ``discount`` to the product discount each line absorbed
       (list value − ``amount``, exactly 0 for undiscounted lines). Shipping
@@ -1846,11 +1908,14 @@ def _normalise_shopify_orders(
     unparseable: dict[str, int] = {}
     money_cols = ("subtotal", "shipping", "tax", "order_total", "order_discount", "refunded_amount")
     numbers: dict[str, pd.Series] = {}
-    zero_decimal = (_peek_currency(df) or declared_currency) in _ZERO_DECIMAL_CURRENCIES
+    decimals = currency_decimals(_peek_currency(df) or declared_currency)
     for col in (*money_cols, "quantity", "item_price", "line_discount"):
         if col in df.columns:
             parsed = _parse_numbers(
-                df[col], original.get(col, col), integers=col == "quantity", zero_decimal=zero_decimal
+                df[col],
+                original.get(col, col),
+                integers=col == "quantity",
+                decimals=2 if col == "quantity" else decimals,
             )
             numbers[col] = parsed.values
             _apply_number_note(parsed, warnings)
@@ -1864,7 +1929,14 @@ def _normalise_shopify_orders(
         )
     texts = {
         col: _clean_text(df[col])
-        for col in ("financial_status", "fulfillment_status", "currency", "discount_code", "cancelled_at", "city")
+        for col in (
+            "financial_status",
+            "fulfillment_status",
+            "currency",
+            "discount_code",
+            "cancelled_at",
+            "city",
+        )
         if col in df.columns
     }
     if "cancelled_at" in texts:
@@ -1915,83 +1987,76 @@ def _normalise_shopify_orders(
         line_gross = df["quantity"].fillna(0) * df["item_price"].fillna(0)
         line_pre = (line_gross - col("line_discount").fillna(0)).clip(lower=0)
         order_pre = line_pre.groupby(by_order, sort=False).transform("sum")
-        fallback = (order_pre - col("order_discount").fillna(0)).clip(lower=0)
-        fallback_source = (
-            f"{original['item_price']} × {original['quantity']} − {original.get('order_discount', 'Discount Amount')}"
-        )
-    elif "order_total" in df.columns:
-        fallback = df["order_total"] - col("shipping").fillna(0) - col("tax").fillna(0)
-        fallback_source = " − ".join(original[c] for c in ("order_total", "shipping", "tax") if c in original)
-    else:
-        fallback = nan
-        fallback_source = None
 
-    has_subtotal = "subtotal" in df.columns and df["subtotal"].notna().any()
-    target = col("subtotal").fillna(fallback)  # order-level net sales, repeated on each row
-    if "currency" in df.columns:
-        three = df["currency"].astype(object).isin(sorted(_THREE_DECIMAL_CURRENCIES)).to_numpy()
-        scale = np.where(three, 1000.0, 100.0)
-    else:
-        scale = np.full(len(df), 100.0)
+    subtotal = col("subtotal")
+    from_total = col("order_total") - col("shipping") - col("tax")
+    target = subtotal.fillna(from_total)
+    total_source = " − ".join(original.get(c, c) for c in ("order_total", "shipping", "tax"))
+    n_from_total = int((is_first & subtotal.isna() & from_total.notna()).sum())
+    amount_sources = []
+    has_subtotal = subtotal.notna().any()
+    if has_subtotal:
+        source = original["subtotal"]
+        if has_lines:
+            source += f" (allocated by {original['item_price']} × {original['quantity']})"
+        amount_sources.append(source)
+
+    # Preserve the line-derived estimate for exports that omit the Subtotal column.
+    if "subtotal" not in df.columns and has_lines:
+        price_or_qty_missing = df["quantity"].isna() | df["item_price"].isna()
+        complete_lines = ~price_or_qty_missing.groupby(by_order, sort=False).transform("any")
+        line_estimate = (order_pre - col("order_discount").fillna(0)).clip(lower=0).where(complete_lines)
+        n_from_lines = int((is_first & line_estimate.notna()).sum())
+        if n_from_lines:
+            line_source = (
+                f"{original['item_price']} × {original['quantity']} − "
+                f"{original.get('order_discount', 'Discount Amount')}"
+            )
+            amount_sources.append(line_source)
+            _add_warning(
+                warnings,
+                "subtotal_missing",
+                f"The export has no Subtotal column. Net sales for {n_from_lines:,} orders were derived from "
+                f"{line_source}. Shipping discounts can also be deducted by this estimate.",
+            )
+        n_from_total = int((is_first & line_estimate.isna() & from_total.notna()).sum())
+        target = line_estimate.fillna(target)
+    if n_from_total:
+        amount_sources.append(total_source)
+        _add_warning(
+            warnings,
+            "subtotal_missing",
+            f"{n_from_total:,} orders had no usable Subtotal. Net sales were derived from {total_source}.",
+        )
+    amount_source = " or ".join(amount_sources) or None
+    scale = 10**decimals
 
     if has_lines:
         allocated = (order_pre > 0).to_numpy() & target.notna().to_numpy()
+        target = np.round(target * scale) / scale
         ratio = (target / order_pre).where(order_pre > 0)
         raw_amount = (line_pre * ratio).where(order_pre > 0, target.where(is_first, 0.0))
-        amount = _round_allocation(raw_amount, target, by_order, allocated, scale)
+        amount = _round_allocation(raw_amount, target, df, allocated, scale)
         # Rounded to the minor unit: float residue (1e-17) must not make an undiscounted line "discounted".
         discount = (np.round((line_gross - amount) * scale) / scale).clip(lower=0).fillna(0.0) + 0.0
     else:
-        amount = target.where(is_first, 0.0)
-        discount = col("order_discount").where(is_first, 0.0).fillna(0.0)
-    n_no_amount = int(by_order[amount.isna()].nunique())
-    amount = amount.fillna(0.0)
-
-    tax_included_only_total = False
-    if has_subtotal:
-        if has_lines:
-            amount_source = f"{original['subtotal']} (allocated by {original['item_price']} × {original['quantity']})"
-        else:
-            amount_source = original["subtotal"]
-        n_fallback = int(by_order[col("subtotal").isna() & fallback.notna()].nunique())
-        if n_fallback:
-            _add_warning(
-                warnings,
-                "subtotal_missing",
-                f"{n_fallback:,} orders have no {original['subtotal']}; their net sales were derived from "
-                f"{fallback_source}, which can differ slightly (e.g. shipping discounts).",
-            )
-    elif fallback_source is not None:
-        amount_source = fallback_source
-        if has_lines:
-            _add_warning(
-                warnings,
-                "subtotal_missing",
-                f"The export has no Subtotal column; net sales were derived from {fallback_source}. "
-                "Discount codes that only discount shipping are deducted too, so revenue can be slightly understated.",
-            )
-        elif "shipping" not in df.columns or "tax" not in df.columns:
-            tax_included_only_total = True
-            _add_warning(
-                warnings,
-                "amount_may_include_tax_shipping",
-                f"The export has no Subtotal or line-item prices; revenue is {fallback_source}, "
-                "which still includes whichever of tax and shipping has no column to subtract.",
-            )
-    else:
-        amount_source = None
+        amount = np.round(target * scale).where(is_first, 0.0) / scale
+        discount = np.round(col("order_discount").where(is_first, 0.0).fillna(0.0) * scale) / scale
+    missing_amount = target.isna()
+    n_no_amount = int((is_first & missing_amount).sum())
     if n_no_amount:
         _add_warning(
             warnings,
             "amount_unavailable",
-            f"{n_no_amount:,} orders have no usable Subtotal or line-item prices; they count as orders with 0 revenue.",
+            f"Dropped {n_no_amount:,} orders with no usable sales amount. A usable Subtotal or all of "
+            "Total, Shipping and Taxes are required to derive net sales.",
         )
 
     extra = {"amount": amount, "discount": discount}
     for name in ("shipping", "tax", "refunded_amount"):
         if name in df.columns:
             extra[name] = df[name].where(is_first, 0.0).fillna(0.0)
-    df = df.assign(**extra)
+    df = df.assign(**extra).loc[~missing_amount]
 
     # --- dates -------------------------------------------------------------------
     date_warnings: list[dict] = []
@@ -2019,6 +2084,7 @@ def _normalise_shopify_orders(
 
     df_kept = df.loc[~excluded]
     df_kept, currency = _resolve_currency(df_kept, warnings)
+    currency = currency or currency_hint
 
     if excluded.any():
         parts = []
@@ -2056,8 +2122,8 @@ def _normalise_shopify_orders(
     revenue_basis = "net_sales"
     if has_subtotal and {"tax", "shipping", "order_total"}.issubset(df.columns):
         first = df.loc[is_first & (df["tax"] > 0) & df["order_total"].notna()]
-        order_net = df.groupby(by_order, sort=False)["amount"].transform("sum").loc[first.index]
-        tol = 0.011
+        order_net = df.loc[first.index, "subtotal"]
+        tol = min(0.011, 1.1 / scale)
         exclusive = (order_net + first["shipping"] + first["tax"] - first["order_total"]).abs() <= tol
         inclusive = (order_net + first["shipping"] - first["order_total"]).abs() <= tol
         n_incl, n_excl = int(inclusive.sum()), int(exclusive.sum())
@@ -2108,7 +2174,7 @@ def _normalise_shopify_orders(
         },
     )
 
-    if amount_source is None or tax_included_only_total:
+    if amount_source is None:
         revenue_basis = "as_supplied"
         definition = (
             f"{amount_source or 'No amount column'} used as supplied; tax and shipping could not be separated "
@@ -2119,7 +2185,7 @@ def _normalise_shopify_orders(
             "Sales after discounts, before shipping, INCLUDING tax (Shopify Subtotal of a tax-inclusive store); "
             "refunds not deducted"
         )
-    elif has_subtotal:
+    elif has_subtotal and not n_from_total:
         definition = "Net sales after discounts, before tax and shipping (Shopify Subtotal); refunds not deducted"
     else:
         definition = (
@@ -2261,10 +2327,10 @@ def _normalise_generic_orders(
     unparseable: dict[str, int] = {}
     numbers: dict[str, pd.Series] = {}
     amount_detail = ""
-    zero_decimal = (_peek_currency(df) or declared_currency) in _ZERO_DECIMAL_CURRENCIES
+    decimals = currency_decimals(_peek_currency(df) or declared_currency)
     if derive:
         qty = _parse_numbers(df["quantity"], qty_name, integers=True)
-        price = _parse_numbers(df["item_price"], price_name, zero_decimal=zero_decimal)
+        price = _parse_numbers(df["item_price"], price_name, decimals=decimals)
         for parsed in (qty, price):
             _apply_number_note(parsed, warnings)
         numbers["quantity"], numbers["item_price"] = qty.values, price.values
@@ -2277,7 +2343,7 @@ def _normalise_generic_orders(
                 parts.append(f"{name} unreadable: {parsed.n_bad:,}, e.g. {_examples(parsed.bad_examples)}")
         amount_detail = "; ".join(parts)
     elif "amount" in df.columns:
-        parsed = _parse_numbers(df["amount"], amount_source, zero_decimal=zero_decimal)
+        parsed = _parse_numbers(df["amount"], amount_source, decimals=decimals)
         _apply_number_note(parsed, warnings)
         numbers["amount"] = parsed.values.astype(float)
         parts = []
@@ -2289,7 +2355,10 @@ def _normalise_generic_orders(
     for col in ("quantity", "item_price", "discount"):
         if col in df.columns and col not in numbers:
             parsed = _parse_numbers(
-                df[col], original.get(col, col), integers=col == "quantity", zero_decimal=zero_decimal
+                df[col],
+                original.get(col, col),
+                integers=col == "quantity",
+                decimals=2 if col == "quantity" else decimals,
             )
             _apply_number_note(parsed, warnings)
             numbers[col] = parsed.values.fillna(0) if col == "discount" else parsed.values
@@ -2426,6 +2495,7 @@ def load_orders(
     nrows: int | None = None,
     *,
     currency: str | None = None,
+    only_currency: str | None = None,
     revenue_definition: str | None = None,
     date_format: str | None = None,
     timezone: str | None = None,
@@ -2445,6 +2515,9 @@ def load_orders(
         Currency declared by the caller (ISO code). Used only when the file
         does not carry one; a conflict with the file is reported, and the
         file wins.
+    only_currency : str | None
+        Keep rows with this currency as stated in the file, including line
+        items that inherit it from their order. Report the rows left out.
     revenue_definition : str | None
         What the amount column means, declared by the caller (e.g. "Net sales
         after discounts, before tax and shipping"). Replaces the loader's
@@ -2481,16 +2554,79 @@ def load_orders(
         fmt = _format_from_columns(df.columns)
     declared = currency.strip().upper() if currency else None
     options = {"date_format": date_format, "timezone": timezone, "declared_currency": declared}
-    if fmt == "shopify":
-        df = _normalise_shopify_orders(df, **options)
+    normalise = _normalise_shopify_orders if fmt == "shopify" else _normalise_generic_orders
+    currency_column = _find_currency_column(df)
+    codes = _currency_codes(df[currency_column]) if currency_column is not None else None
+    selection_warning = None
+    if only_currency is not None:
+        only_currency = only_currency.strip().upper()
+        if codes is None or not codes.eq(only_currency).any():
+            present = ", ".join(sorted(codes.dropna().unique())) if codes is not None else ""
+            raise ValueError(
+                f"--only-currency {only_currency} matches no rows. File currencies: {present or 'none stated'}."
+            )
+        codes = _file_currency_codes(df, fmt, currency_column)
+        keep = codes.eq(only_currency).fillna(False)
+        excluded = [
+            {"currency": str(code) if pd.notna(code) else None, "rows": int(count)}
+            for code, count in codes.loc[~keep].value_counts(dropna=False, sort=False).items()
+        ]
+        parts = ", ".join(f"{row['currency'] or 'unknown'}: {row['rows']:,}" for row in excluded)
+        selection_warning = {
+            "type": "currency_filtered",
+            "currency": only_currency,
+            "excluded_rows": int((~keep).sum()),
+            "excluded": excluded,
+            "message": (
+                f"--only-currency {only_currency} kept {int(keep.sum()):,} source rows and excluded "
+                f"{int((~keep).sum()):,}" + (f" ({parts})." if parts else ".")
+            ),
+        }
+        df = df.loc[keep].assign(**{currency_column: codes.loc[keep]})
+        df = normalise(df, **options)
+    elif codes is not None and codes.nunique() > 1:
+        # Normalise each currency independently so allocation, status and adjustment warnings
+        # never add amounts in different currencies or merge their orders.
+        codes = _file_currency_codes(df, fmt, currency_column)
+        df = df.assign(**{currency_column: codes})
+        frames = []
+        warnings = []
+        breakdown = []
+        for code, group in df.groupby(codes, dropna=False, sort=True):
+            code = str(code) if pd.notna(code) else None
+            try:
+                frame = normalise(group, **(options | {"declared_currency": None}))
+                validation = validate_schema(frame, "orders")
+                if not validation.valid:
+                    raise ValueError(f"missing required columns: {validation.missing_columns}")
+            except ValueError as exc:
+                breakdown.append(
+                    {"currency": code, "rows": len(group), "orders": None, "amount": None, "reason": str(exc)}
+                )
+                continue
+            warnings.extend(frame.attrs.get("load_warnings", []))
+            frames.append(frame)
+            breakdown.extend(_currency_breakdown(frame) or [{"currency": code, "rows": 0, "orders": 0, "amount": 0}])
+        attrs = dict(frames[0].attrs) if frames else {}
+        df = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=sorted(GENERIC_ORDER_REQUIRED))
+        warning = str(MixedCurrencyError(breakdown))
+        df.attrs = {
+            **attrs,
+            "currency": "mixed",
+            "currency_breakdown": breakdown,
+            "grain": "line_item" if any(f.attrs.get("grain") == "line_item" for f in frames) else "order",
+            "load_warnings": [{"type": "mixed_currency", "message": warning}, *warnings],
+        }
     else:
-        df = _normalise_generic_orders(df, **options)
+        df = normalise(df, **options)
     validation = validate_schema(df, "orders")
     if not validation.valid:
         raise ValueError(f"Orders CSV missing required columns: {validation.missing_columns}")
 
     attrs = dict(df.attrs)
     warnings = list(attrs.get("load_warnings", []))
+    if selection_warning:
+        warnings.insert(0, selection_warning)
     if currency:
         declared = currency.strip().upper()
         if attrs.get("currency") is None:

@@ -1,9 +1,19 @@
 """Regressions reproduced in the third review of 0.3.0."""
 
+import json
+
+import pytest
+from click.testing import CliRunner
+
+from claude_ecom.cli import cli
 from claude_ecom.loader import load_orders
 from claude_ecom.query import run_query
 
 GENERIC = "order_id,order_date,customer_id,amount"
+SHOPIFY = (
+    "Name,Email,Financial Status,Created at,Currency,Subtotal,Shipping,Taxes,Total,"
+    "Lineitem quantity,Lineitem name,Lineitem price,Lineitem sku"
+)
 
 
 def _write(tmp_path, csv, name="orders.csv"):
@@ -56,3 +66,139 @@ def test_missing_tokens_only_apply_to_semantic_id_date_and_number_columns(tmp_pa
     assert orders["customer_id"].isna().all()
     metrics = run_query(orders, metrics="revenue,customers,unknown_customer_orders")["metrics"]
     assert metrics == {"revenue": 200, "customers": 0, "unknown_customer_orders": 2}
+
+
+def _query(path, *args):
+    result = CliRunner().invoke(cli, ["query", str(path), *args])
+    return result, json.loads(result.stdout)
+
+
+def _review(path, output, *args):
+    result = CliRunner().invoke(cli, ["review", str(path), "--output", str(output), *args])
+    assert result.exit_code == 0, result.output
+    return json.loads((output / "review.json").read_text(encoding="utf-8"))
+
+
+def _warning(payload, collection, kind):
+    return next(w for w in payload[collection] if w["type"] == kind)
+
+
+def test_mixed_currency_requires_selection_in_query_and_review(tmp_path):
+    path = _write(tmp_path, GENERIC + ",currency\nA,2025-01-01,a,100,USD\nB,2025-01-30,b,100,JPY\n")
+    expected = [
+        {"currency": "JPY", "rows": 1, "orders": 1, "amount": 100},
+        {"currency": "USD", "rows": 1, "orders": 1, "amount": 100},
+    ]
+    result, payload = _query(path)
+    assert result.exit_code == 2
+    error = payload["error"]
+    assert error["type"] == "mixed_currency"
+    assert error["currencies"] == expected
+    review = CliRunner().invoke(cli, ["review", str(path), "--output", str(tmp_path)])
+    validate = CliRunner().invoke(cli, ["validate", str(path)])
+    assert review.exit_code == 1
+    assert not (tmp_path / "review.json").exists()
+    assert validate.exit_code == 0
+    assert error["message"] in review.stderr and error["message"] in validate.output
+
+    result, payload = _query(path, "--only-currency", "usd")
+    assert result.exit_code == 0
+    assert payload["data"]["currency"] == "USD"
+    assert payload["metrics"]["revenue"] == payload["metrics"]["aov"] == 100
+    filtered = _warning(payload, "warnings", "currency_filtered")
+    assert filtered["excluded"] == [{"currency": "JPY", "rows": 1}]
+    report = _review(path, tmp_path, "--only-currency", "JPY")
+    assert report["metadata"]["currency"] == "JPY"
+    assert report["metadata"]["total_revenue"] == 100
+    assert _warning(report, "data_quality", "currency_filtered")["excluded"] == [{"currency": "USD", "rows": 1}]
+
+
+def test_shopify_only_currency_keeps_continuation_lines(tmp_path):
+    path = _write(
+        tmp_path,
+        SHOPIFY + "\n"
+        "#1,a@example.com,paid,2025-01-01,USD,2.00,0,0,2.00,1,Mug,1.00,M\n"
+        "#1,,,,,,,,,1,Cup,1.00,C\n"
+        "#2,b@example.com,paid,2025-01-30,JPY,500,0,0,500,1,Mug,500,M\n",
+    )
+    result, payload = _query(path, "--only-currency", "USD", "--by", "product")
+    assert result.exit_code == 0
+    assert payload["data"]["rows"] == 2
+    assert payload["metrics"]["orders"] == 1
+    assert payload["metrics"]["revenue"] == 2
+    assert [row["revenue"] for row in payload["breakdown"]["rows"]] == [1, 1]
+
+
+@pytest.mark.parametrize("source", ["shopify", "generic"])
+def test_three_decimal_currency_parses_and_rounds_in_both_outputs(tmp_path, source):
+    if source == "shopify":
+        csv = (
+            SHOPIFY + "\n"
+            "#1,a@example.com,paid,2025-01-01,KWD,1.234,0,0,1.234,1,Mug,1.234,M\n"
+            "#2,b@example.com,paid,2025-01-30,KWD,2.000,0,0,2.000,1,Cup,2.000,C\n"
+        )
+    else:
+        csv = GENERIC + ",currency\nA,2025-01-01,a,1.234,KWD\nB,2025-01-30,b,2.000,KWD\n"
+    path = _write(tmp_path, csv)
+    assert list(load_orders(path)["amount"]) == [1.234, 2.0]
+    result, payload = _query(path, "--by", "day")
+    assert result.exit_code == 0
+    assert payload["metrics"]["revenue"] == 3.234
+    assert payload["metrics"]["aov"] == 1.617
+    assert payload["breakdown"]["rows"][0]["revenue"] == 1.234
+    review = _review(path, tmp_path)
+    assert review["metadata"]["total_revenue"] == 3.234
+    assert review["periods"]["30d"]["summary"]["aov"] == 1.617
+
+
+def test_zero_decimal_currency_rounds_aov_in_both_outputs(tmp_path):
+    path = _write(tmp_path, GENERIC + ",currency\nA,2025-01-01,a,1,JPY\nB,2025-01-30,b,2,JPY\n")
+    result, payload = _query(path)
+    assert result.exit_code == 0
+    assert payload["metrics"]["aov"] == 2
+    assert _review(path, tmp_path)["periods"]["30d"]["summary"]["aov"] == 2
+
+
+def test_shopify_blank_subtotal_falls_back_to_complete_total_or_drops_order(tmp_path):
+    path = _write(
+        tmp_path,
+        SHOPIFY + "\n"
+        "#1,a@example.com,paid,2025-01-01,USD,,10.00,0.00,110.00,1,Mug,,MUG\n"
+        "#2,b@example.com,paid,2025-01-30,USD,,10.00,,110.00,1,Cup,,CUP\n",
+    )
+    result, out = _query(path)
+    assert result.exit_code == 0
+    assert out["metrics"]["revenue"] == out["metrics"]["aov"] == 100
+    assert out["metrics"]["orders"] == 1
+    assert "Total − Shipping − Taxes" in _warning(out, "warnings", "subtotal_missing")["message"]
+    assert "Dropped 1 orders" in _warning(out, "warnings", "amount_unavailable")["message"]
+
+    path = _write(tmp_path, SHOPIFY + "\n#2,b@example.com,paid,2025-01-30,USD,,10.00,,110.00,1,Cup,,CUP\n")
+    result, out = _query(path)
+    assert result.exit_code == 2
+    assert out["error"]["type"] == "no_data"
+    assert "Dropped 1 orders" in _warning(out["error"], "warnings", "amount_unavailable")["message"]
+
+
+def test_shopify_allocation_uses_largest_remainders_and_stable_ties(tmp_path):
+    rows = [f"#1,a@example.com,paid,2025-01-01,USD,0.06,0,0,0.06,1,Mug,1.00,M{i}\n" for i in range(10)]
+    original = load_orders(_write(tmp_path, SHOPIFY + "\n" + "".join(rows)))
+    reversed_order = load_orders(_write(tmp_path, SHOPIFY + "\n" + "".join(reversed(rows))))
+    expected = {f"M{i}": 0.01 if i < 6 else 0 for i in range(10)}
+    assert original.set_index("sku")["amount"].to_dict() == expected
+    assert reversed_order.set_index("sku")["amount"].to_dict() == expected
+    assert original["amount"].sum() == pytest.approx(0.06)
+
+
+def test_mixed_currency_reports_unusable_subgroup_without_inventing_amount(tmp_path):
+    path = _write(tmp_path, GENERIC + ",currency\nA,2025-01-01,a,100,USD\nB,2025-01-30,b,,JPY\n")
+    result, payload = _query(path)
+    assert result.exit_code == 2
+    error = payload["error"]
+    assert error["type"] == "mixed_currency"
+    japanese = error["currencies"][0]
+    assert japanese["currency"] == "JPY"
+    assert japanese["amount"] is None and japanese["orders"] is None and japanese["reason"]
+    assert CliRunner().invoke(cli, ["validate", str(path)]).exit_code == 0
+    result, selected = _query(path, "--only-currency", "USD")
+    assert result.exit_code == 0 and selected["metrics"]["revenue"] == 100

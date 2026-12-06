@@ -286,7 +286,7 @@ class TestShopifyExport:
         assert df.attrs["revenue_basis"] == "net_sales_incl_tax"
         assert "INCLUDING tax" in df.attrs["revenue_definition"]
         msg = _warning(df, "tax_included_in_prices")
-        assert "7 of 7 taxed orders" in msg and "30.96 JPY" in msg
+        assert "7 of 7 taxed orders" in msg and "31 JPY" in msg
 
     def test_tax_exclusive_store_is_not_flagged(self):
         assert _warning(load_orders(SHOPIFY_CSV), "tax_included_in_prices") is None

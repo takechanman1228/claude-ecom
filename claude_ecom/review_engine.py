@@ -16,6 +16,7 @@ from .checks import (
     build_action_candidates,
     build_top_issues,
 )
+from .loader import _fmt_money, currency_decimals, require_single_currency
 from .metrics import ADJUSTMENT_DEFINITION, adjustment_mask, drop_adjustments
 from .periods import (
     PERIOD_DAYS,
@@ -306,7 +307,12 @@ def _compute_period_block(
         prior_summary = compute_period_summary(orders, prior_window, row_first_order=row_first_order)
         changes = compute_period_comparison(current_summary, prior_summary)
         split = _new_vs_returning_comparable(data_range, prior_window, days)
-        drivers = _compute_drivers(current_summary, prior_summary, split_comparable=split["available"])
+        drivers = _compute_drivers(
+            current_summary,
+            prior_summary,
+            split_comparable=split["available"],
+            decimals=currency_decimals(orders.attrs.get("currency")),
+        )
         if not split["available"]:
             changes["new_customers"] = None
             changes["returning_customers"] = None
@@ -410,22 +416,17 @@ _DRIVER_SEGMENTS = (
 )
 
 
-def _round_to_total(parts: dict[str, float], total: float) -> dict[str, float]:
-    """Round each part to the cent so that the rounded parts add up to ``round(total, 2)``.
-
-    Rounding parts separately can leave their sum a cent off the rounded
-    total; that cent goes to the part with the largest magnitude, where it
-    matters least.
-    """
-    rounded = {k: round(v, 2) + 0.0 for k, v in parts.items()}  # + 0.0 turns -0.0 into 0.0
-    residual = round(round(total, 2) - sum(rounded.values()), 2)
+def _round_to_total(parts: dict[str, float], total: float, decimals: int) -> dict[str, float]:
+    """Round each part to the minor unit, adding the residual to the largest part."""
+    rounded = {k: round(v, decimals) + 0.0 for k, v in parts.items()}  # + 0.0 turns -0.0 into 0.0
+    residual = round(round(total, decimals) - sum(rounded.values()), decimals)
     if residual:
         key = max(parts, key=lambda k: abs(parts[k]))
-        rounded[key] = round(rounded[key] + residual, 2) + 0.0
+        rounded[key] = round(rounded[key] + residual, decimals) + 0.0
     return rounded
 
 
-def _compute_drivers(current: dict, prior: dict, *, split_comparable: bool = True) -> dict | None:
+def _compute_drivers(current: dict, prior: dict, *, split_comparable: bool = True, decimals: int = 2) -> dict | None:
     """Split the revenue change between two period summaries into volume, mix, AOV and adjustment effects.
 
     Revenue includes adjustments (refund or cancellation documents with their
@@ -512,9 +513,9 @@ def _compute_drivers(current: dict, prior: dict, *, split_comparable: bool = Tru
     parts = {"volume_effect": volume, "mix_effect": mix, "aov_effect": within, "adjustment_effect": adjustment}
     if not use_mix:
         del parts["mix_effect"]
-    rounded = _round_to_total(parts, delta)
+    rounded = _round_to_total(parts, delta, decimals)
     return {
-        "revenue_delta": round(delta, 2) + 0.0,
+        "revenue_delta": round(delta, decimals) + 0.0,
         "volume_effect": rounded["volume_effect"],
         "mix_effect": rounded.get("mix_effect"),
         "aov_effect": rounded["aov_effect"],
@@ -1549,6 +1550,7 @@ def build_review_data(
     # Read before anything can copy the frame and drop them.
     attrs = dict(getattr(orders, "attrs", None) or {})
 
+    require_single_currency(orders)
     ref_date = parse_date_option(ref_date, "--as-of")
     orders, drange = apply_data_range(orders, data_start=data_start, data_end=data_end, as_of=ref_date)
     data_range = drange.bounds if drange else None
@@ -1594,6 +1596,7 @@ def build_review_data(
     # Both the first and the last day count: 2025-01-01 to 2025-12-30 is 364 days.
     data_span_days = (data_range[1] - data_range[0]).days + 1 if data_range else 0
     currency = metadata["currency"] if metadata["currency"] not in (None, "mixed") else None
+    decimals = currency_decimals(currency)
 
     if drange and (drange.declared_start or drange.declared_end):
         data_quality.append(
@@ -1619,7 +1622,7 @@ def build_review_data(
         )
 
     if metadata["adjustment_count"]:
-        amount = f"{metadata['total_adjustments']:,.2f}" + (f" {currency}" if currency else "")
+        amount = f"{metadata['total_adjustments']:,.{decimals}f}" + (f" {currency}" if currency else "")
         data_quality.append(
             {
                 "type": "adjustments",
@@ -1638,7 +1641,7 @@ def build_review_data(
     no_customer = sales["customer_id"].isna()
     if no_customer.any() and not any(w.get("type") == "missing_customer_id" for w in data_quality):
         n_unknown = int(sales.loc[no_customer, "order_id"].nunique())
-        unknown_revenue = f"{float(sales.loc[no_customer, 'amount'].sum()):,.2f}" + (f" {currency}" if currency else "")
+        unknown_revenue = _fmt_money(float(sales.loc[no_customer, "amount"].sum()), currency)
         data_quality.append(
             {
                 "type": "missing_customer_id",
@@ -1749,8 +1752,18 @@ def build_review_data(
     # 8. Top issues + action candidates + finding clusters
     from .report import _build_clusters
 
-    top_issues = build_top_issues(checks, annual_revenue)
+    top_issues = build_top_issues(checks, annual_revenue, decimals=decimals)
     action_candidates = build_action_candidates(top_issues)
+
+    for key in ("total_revenue", "total_adjustments"):
+        metadata[key] = round(metadata[key], decimals)
+    for block in periods_data.values():
+        for metrics in (block["summary"], block["kpi_tree"], *block.get("monthly_trend", [])):
+            for key, value in metrics.items():
+                if value is not None and (
+                    key in ("revenue", "adjustments", "aov") or key.endswith(("_revenue", "_aov"))
+                ):
+                    metrics[key] = round(value, decimals)
 
     # 9. Assemble review.json
     from . import __version__

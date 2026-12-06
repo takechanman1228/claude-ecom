@@ -746,10 +746,11 @@ class TestMetadata:
         assert md["grain"] == "line_item"
         assert {"type": "mixed_currency", "message": "2 currencies found"} in data["data_quality"]
 
-    def test_mixed_currency_passes_through(self):
+    def test_mixed_currency_is_rejected(self):
         df = _flat_orders(60)
         df.attrs["currency"] = "mixed"
-        assert build_review_data(df)["metadata"]["currency"] == "mixed"
+        with pytest.raises(ValueError, match="--only-currency"):
+            build_review_data(df)
 
     def test_grain_inferred_from_repeated_order_ids(self):
         df = _flat_orders(60)

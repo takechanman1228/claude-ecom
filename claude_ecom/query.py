@@ -21,6 +21,11 @@ from datetime import date, timedelta
 import numpy as np
 import pandas as pd
 
+from .loader import (
+    MixedCurrencyError,
+    currency_decimals,
+    require_single_currency,
+)
 from .metrics import adjustment_mask
 from .periods import (
     DataRangeError,
@@ -37,7 +42,7 @@ from .periods import (
 # ---------------------------------------------------------------------------
 
 # name -> (kind, required optional column or None, definition)
-# kind drives rounding: "money" 2 dp, "count" int, "ratio" 4 dp, "number" 2 dp.
+# kind drives rounding: "money" currency precision, "count" int, "ratio" 4 dp, "number" 2 dp.
 METRICS: dict[str, tuple[str, str | None, str]] = {
     "revenue": (
         "money",
@@ -501,7 +506,7 @@ def _range_metrics(orders: pd.DataFrame, frame: pd.DataFrame, rng: PeriodRange, 
     return out
 
 
-def _round_metric(name: str, value):
+def _round_metric(name: str, value, decimals: int = 2):
     if value is None:
         return None
     kind = METRICS[name][0] if name in METRICS else "money"
@@ -511,7 +516,7 @@ def _round_metric(name: str, value):
         return int(value)
     if kind == "ratio":
         return round(float(value), 4)
-    return round(float(value), 2)
+    return round(float(value), decimals if kind == "money" else 2)
 
 
 def _change(current, previous) -> float | None:
@@ -583,7 +588,7 @@ def _group_aggregate(part: pd.DataFrame, key: str) -> pd.DataFrame:
     return agg
 
 
-def _finish_row(row: dict, names: list[str]) -> dict:
+def _finish_row(row: dict, names: list[str], decimals: int) -> dict:
     """Add the derived metrics to a raw aggregate row and keep only *names*."""
     revenue, n_orders, customers = row.get("revenue", 0.0), row.get("orders", 0), row.get("customers", 0)
     adjustments = row.get("adjustments", 0.0) or 0.0
@@ -605,7 +610,7 @@ def _finish_row(row: dict, names: list[str]) -> dict:
         "new_customers": row.get("new_customers"),
         "returning_customers": row.get("returning_customers"),
     }
-    return {name: _round_metric(name, derived[name]) for name in names}
+    return {name: _round_metric(name, derived[name], decimals) for name in names}
 
 
 def _bucket_keys(days: pd.Series, by: str) -> pd.Series:
@@ -625,6 +630,7 @@ def _time_breakdown(
     names: list[str],
     data_start: date,
     data_end: date,
+    decimals: int,
 ) -> dict:
     lo, hi = max(rng.start, data_start), min(rng.end, data_end)
     if lo > hi:
@@ -662,7 +668,7 @@ def _time_breakdown(
             row["start"], row["end"] = first.date().isoformat(), last.date().isoformat()
             row["days"] = int(n_days)
             row["partial"] = bool(n_days < full)
-        row.update(_finish_row(raw, names))
+        row.update(_finish_row(raw, names, decimals))
         rows.append(row)
     return {"by": by, "metrics": names, "rows": rows}
 
@@ -717,6 +723,7 @@ def _group_breakdown(
     sort: str,
     cmp_rng: PeriodRange | None,
     total_revenue: float,
+    decimals: int,
     adjustments: float = 0.0,
 ) -> dict:
     """Rows per group over the orders in the range; adjustment rows are reported once, beside them.
@@ -758,13 +765,13 @@ def _group_breakdown(
     for key, raw in shown.iterrows():
         raw = raw.to_dict()
         row: dict = {"key": None if pd.isna(key) else (key.item() if hasattr(key, "item") else key)}
-        row.update(_finish_row(raw, names))
+        row.update(_finish_row(raw, names, decimals))
         row["revenue_share"] = (
             _round_metric("repeat_rate", _ratio(raw["revenue"], total_revenue)) if total_revenue > 0 else None
         )
         if prior is not None:
-            row["prior_revenue"] = round(float(raw["prior_revenue"]), 2)
-            row["revenue_delta"] = round(float(raw["revenue_delta"]), 2)
+            row["prior_revenue"] = round(float(raw["prior_revenue"]), decimals)
+            row["revenue_delta"] = round(float(raw["revenue_delta"]), decimals)
             row["revenue_change"] = _change(raw["revenue"], raw["prior_revenue"])
         rows.append(row)
 
@@ -778,11 +785,11 @@ def _group_breakdown(
             "total_groups": int(total_groups),
             "shown": int(len(shown)),
             "omitted_groups": int(omitted),
-            "omitted_revenue": round(omitted_revenue, 2),
+            "omitted_revenue": round(omitted_revenue, decimals),
             "omitted_revenue_share": _round_metric("repeat_rate", _ratio(omitted_revenue, total_revenue)),
         }
     if adjustments:
-        out["adjustments"] = round(float(adjustments), 2)
+        out["adjustments"] = round(float(adjustments), decimals)
     out["sorted_by"] = "revenue_delta" if (sort == "delta" and prior is not None) else "revenue"
     return out
 
@@ -850,10 +857,22 @@ def run_query(
     if top is not None and top < 0:
         raise QueryError("--top must be 0 (no limit) or a positive number.")
 
+    try:
+        require_single_currency(orders)
+    except MixedCurrencyError as exc:
+        raise QueryError(str(exc), kind="mixed_currency", currencies=exc.currencies) from None
     attrs = dict(getattr(orders, "attrs", {}) or {})
+    decimals = currency_decimals(attrs.get("currency"))
     warnings: list[dict] = []
     for w in attrs.get("load_warnings") or []:
         warnings.append(w if isinstance(w, dict) else {"type": "load", "message": str(w)})
+
+    if orders.empty and warnings:
+        raise QueryError(
+            "No usable order rows remain after loading.",
+            kind="no_data",
+            warnings=warnings,
+        )
 
     frame = orders.copy()
     frame.attrs = {}
@@ -950,7 +969,7 @@ def run_query(
             )
     if not in_data:
         current = {name: None for name in METRICS}
-    metrics_out = {name: _round_metric(name, current[name]) for name in names}
+    metrics_out = {name: _round_metric(name, current[name], decimals) for name in names}
 
     # --- comparison --------------------------------------------------------
     cmp_rng = comparison_range(resolved, compare)
@@ -997,18 +1016,18 @@ def run_query(
             usable_cmp = cmp_rng
             previous_core = compute_period_summary(orders, cmp_rng)
             previous = _range_metrics(orders, frame, cmp_rng, core=previous_core)
-            # The review's decomposition and its rule for when new vs returning can be compared.
             drivers = _compute_drivers(
                 current_core,
                 previous_core,
                 split_comparable=customer_split_comparable(data_start, cmp_rng.start, resolved.days),
+                decimals=decimals,
             )
             comparison = {
                 "type": compare,
                 "available": True,
                 "range": cmp_block,
                 "reason": None,
-                "metrics": {name: _round_metric(name, previous[name]) for name in names},
+                "metrics": {name: _round_metric(name, previous[name], decimals) for name in names},
                 "change": {name: _change(current[name], previous[name]) for name in names},
                 "drivers": drivers,
             }
@@ -1087,8 +1106,8 @@ def run_query(
             {
                 "type": "unattributed_revenue",
                 "message": f"{current['unknown_customer_orders']} order(s) in the range have no customer id "
-                f"(revenue {unknown_revenue:,.2f}{share_text}). They count toward revenue and orders but are neither "
-                "new nor returning, so new + returning customer revenue falls short of revenue (before "
+                f"(revenue {unknown_revenue:,.{decimals}f}{share_text}). They count toward revenue and orders but "
+                "are neither new nor returning, so new + returning customer revenue falls short of revenue (before "
                 "adjustments) by that amount (metric unknown_customer_revenue).",
             }
         )
@@ -1098,9 +1117,9 @@ def run_query(
             {
                 "type": "adjustments",
                 "message": f"{current_core['adjustment_count']} refund or cancellation document(s) with their own "
-                f"order id fall in the range, totalling {adj_total:,.2f} (metric adjustments). They are included "
-                "in revenue but are not orders: orders, customers, units, AOV and revenue shares leave them out, "
-                "and new + returning + unknown customer revenue + adjustments = revenue.",
+                f"order id fall in the range, totalling {adj_total:,.{decimals}f} (metric adjustments). They are "
+                "included in revenue but are not orders: orders, customers, units, AOV and revenue shares leave them "
+                "out, and new + returning + unknown customer revenue + adjustments = revenue.",
             }
         )
     if in_data and "new_customer_revenue_share" in names and current["new_customer_revenue_share"] is None:
@@ -1120,7 +1139,7 @@ def run_query(
         first_day = frame.loc[~frame["_is_adj"]].groupby("customer_id")["_day"].min()
         if by in TIME_DIMS:
             row_names = _row_metric_names(names, frame, time_dim=True)
-            breakdown = _time_breakdown(frame, first_day, rng, by, row_names, data_start, data_end)
+            breakdown = _time_breakdown(frame, first_day, rng, by, row_names, data_start, data_end, decimals)
             if len(breakdown["rows"]) > 120:
                 warnings.append(
                     {
@@ -1148,6 +1167,7 @@ def run_query(
                 sort,
                 usable_cmp,
                 order_revenue or 0.0,
+                decimals,
                 adjustments=float(current_core["adjustments"]) if in_data else 0.0,
             )
         skipped = [n for n in names if n not in breakdown["metrics"]]

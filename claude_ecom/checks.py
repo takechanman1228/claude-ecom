@@ -46,7 +46,7 @@ def _check_specific_impact(c: CheckResult, annual_revenue: float) -> float | Non
     return result
 
 
-def estimate_revenue_impact(check_results: list[CheckResult], annual_revenue: float) -> dict:
+def estimate_revenue_impact(check_results: list[CheckResult], annual_revenue: float, *, decimals: int = 0) -> dict:
     """Estimate revenue impact of fixing fail/watch checks.
 
     Uses check-specific formulas when available, falling back to
@@ -83,7 +83,7 @@ def estimate_revenue_impact(check_results: list[CheckResult], annual_revenue: fl
             )
 
         impacts[c.check_id] = {
-            "annual_revenue_impact": round(est, 0),
+            "annual_revenue_impact": round(est, decimals),
             "confidence": confidence,
             "severity": c.severity,
             "result": c.result,
@@ -99,13 +99,15 @@ def estimate_revenue_impact(check_results: list[CheckResult], annual_revenue: fl
 _SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 
 
-def build_top_issues(checks: list[CheckResult], annual_revenue: float, max_issues: int = 10) -> list[dict]:
+def build_top_issues(
+    checks: list[CheckResult], annual_revenue: float, max_issues: int = 10, *, decimals: int = 0
+) -> list[dict]:
     """Build pre-sorted top issues from non-pass checks.
 
     Sorted by severity * impact. Each entry contains id, category, severity,
     result, message, and estimated_annual_impact.
     """
-    impacts = estimate_revenue_impact(checks, annual_revenue)
+    impacts = estimate_revenue_impact(checks, annual_revenue, decimals=decimals)
     issues = []
     for c in checks:
         if c.result.lower() in ("pass", "na"):

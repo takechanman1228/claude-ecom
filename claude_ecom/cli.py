@@ -12,11 +12,13 @@ from claude_ecom import __version__
 from claude_ecom.loader import (
     GENERIC_ORDER_REQUIRED,
     SHOPIFY_ORDER_COLUMNS,
+    MixedCurrencyError,
     _auto_map_columns,
     _format_from_columns,
     _fuzzy_map_columns,
     _read_table,
     load_orders,
+    require_single_currency,
 )
 from claude_ecom.periods import DataRangeError, parse_date_option
 from claude_ecom.query import COMPARE_MODES, DEFAULT_METRICS, METRICS, NAMED_DIMS, PERIOD_FORMS, QueryError
@@ -38,25 +40,29 @@ _CURRENCY_HELP = (
     "ISO 4217 code of the amounts (e.g. USD, JPY). Applies only when the file does not state its currency; "
     "if it does, the file's value is used and a conflict is reported."
 )
+_ONLY_CURRENCY_HELP = (
+    "Keep only rows stated in this currency (e.g. USD). Required for files with multiple currencies. "
+    "The output reports which source rows and currencies were excluded."
+)
 _REVENUE_DEFINITION_HELP = (
     "What the amount column means, e.g. 'Net sales after discounts, before tax and shipping'. Applies only when "
     "the file does not establish it (generic files); ignored when the loader derives it itself (Shopify exports)."
 )
 
 
-def _check_currency(value: str | None) -> str | None:
+def _check_currency(value: str | None, option: str = "--currency") -> str | None:
     """Upper-cased 3-letter currency code, or None. Raises :class:`QueryError` for anything else."""
     if value is None or not value.strip():
         return None
     code = value.strip().upper()
-    if len(code) != 3 or not code.isalpha():
-        raise QueryError(f"--currency must be a 3-letter ISO 4217 code such as USD or JPY, got {value!r}.")
+    if len(code) != 3 or not code.isascii() or not code.isalpha():
+        raise QueryError(f"{option} must be a 3-letter ISO 4217 code such as USD or JPY, got {value!r}.")
     return code
 
 
 def _currency_callback(ctx, param, value):
     try:
-        return _check_currency(value)
+        return _check_currency(value, "--" + param.name.replace("_", "-"))
     except QueryError as exc:
         raise click.BadParameter(str(exc)) from None
 
@@ -129,6 +135,7 @@ def _load_fail(path: str, exc: Exception) -> None:
 @click.option("--format", "fmt", default="auto", help="CSV format (shopify|generic|auto)")
 @click.option("--nrows", default=None, type=int, help="Limit rows to read (for large files)")
 @click.option("--currency", default=None, callback=_currency_callback, help=_CURRENCY_HELP)
+@click.option("--only-currency", default=None, callback=_currency_callback, help=_ONLY_CURRENCY_HELP)
 @click.option("--revenue-definition", "revenue_definition", default=None, help=_REVENUE_DEFINITION_HELP)
 @click.option("--data-start", "data_start", default=None, callback=_date_callback, help=_DATA_START_HELP)
 @click.option("--data-end", "data_end", default=None, callback=_date_callback, help=_DATA_END_HELP)
@@ -142,6 +149,7 @@ def review(
     fmt,
     nrows,
     currency,
+    only_currency,
     revenue_definition,
     data_start,
     data_end,
@@ -160,10 +168,15 @@ def review(
             fmt=fmt,
             nrows=nrows,
             currency=currency,
+            only_currency=only_currency,
             revenue_definition=revenue_definition,
             date_format=date_format,
             timezone=timezone,
         )
+        require_single_currency(orders)
+    except MixedCurrencyError as exc:
+        click.echo(f"Error: {exc}", err=True)
+        sys.exit(1)
     except Exception as exc:  # unreadable, empty or header-only file: one line, no traceback
         _load_fail(orders_path, exc)
     if nrows:
@@ -175,6 +188,10 @@ def review(
             click.echo(f"  - [{warning.get('type')}] {warning.get('message')}", err=True)
         click.echo(f"Error: no usable order rows in {orders_path}; no review was written.", err=True)
         sys.exit(1)
+
+    for warning in orders.attrs.get("load_warnings") or []:
+        if warning.get("type") == "currency_filtered":
+            click.echo(warning["message"], err=True)
 
     click.echo("Building review...", err=True)
     try:
@@ -278,6 +295,7 @@ Every metric returned is defined in the output's "definitions" block.
 @click.option("--format", "fmt", default="auto", help="CSV format (shopify|generic|auto)")
 @click.option("--nrows", default=None, type=int, help="Limit rows to read (for large files)")
 @click.option("--currency", default=None, help=_CURRENCY_HELP)
+@click.option("--only-currency", default=None, help=_ONLY_CURRENCY_HELP)
 @click.option("--revenue-definition", "revenue_definition", default=None, help=_REVENUE_DEFINITION_HELP)
 @click.option("--pretty", is_flag=True, help="Indent the JSON output.")
 def query(
@@ -298,6 +316,7 @@ def query(
     fmt,
     nrows,
     currency,
+    only_currency,
     revenue_definition,
     pretty,
 ):
@@ -312,11 +331,13 @@ def query(
     try:
         parse_metrics(metrics)  # fail on a bad metric name before reading the file
         currency = _check_currency(currency)  # a bad code is a JSON error like any other input
+        only_currency = _check_currency(only_currency, "--only-currency")
         orders = load_orders(
             orders_path,
             fmt=fmt,
             nrows=nrows,
             currency=currency,
+            only_currency=only_currency,
             revenue_definition=revenue_definition,
             date_format=date_format,
             timezone=timezone,
@@ -470,7 +491,8 @@ def validate(orders_path, fmt, date_format, timezone):
 
     Prints the column mapping, then loads the file exactly as `ecom review` and
     `ecom query` do and reports its format, grain, rows, date range, currency,
-    revenue definition and every load warning. Exits with status 1 when the
+    revenue definition and every load warning. Lists rows, orders and amounts
+    by currency for mixed files. Exits with status 1 when the
     file cannot be loaded or no usable rows remain.
     """
     try:
