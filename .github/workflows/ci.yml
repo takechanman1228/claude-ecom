@@ -1,17 +1,22 @@
 name: CI
 
+# Every pull request, whatever its base (stacked branches included), and main.
 on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12"]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
         # The launcher installs the parquet extra (pyarrow), which also changes
         # how pandas stores text, so the suite runs with and without it.
         extras: ["dev", "dev,parquet"]
@@ -21,24 +26,98 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: pip install -e ".[${{ matrix.extras }}]"
-      # Includes the launcher's static checks (tests/test_launcher.py).
+      - run: pip list | grep -iE "^(pandas|numpy|pyarrow|click) "
+      # Includes the launcher's and the skills' static checks.
       - run: pytest tests/ -v --tb=short
 
-  launcher:
-    # The skill-local launcher (skills/ecom/scripts/ecom) installs the backend
-    # on first use. Lint it, then run a real install with both uv and pip.
+  lowest-versions:
+    # The oldest versions pyproject.toml claims to support. Python 3.10 gets
+    # pandas 2.x anyway; this pins the floor of every direct dependency.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv venv --python 3.10 .venv-lowest
+      - run: uv pip install --python .venv-lowest/bin/python --resolution lowest-direct -e ".[dev,parquet]"
+      - run: .venv-lowest/bin/python -m pip list 2>/dev/null | grep -iE "^(pandas|numpy|pyarrow|click) " || uv pip list --python .venv-lowest/bin/python
+      - run: .venv-lowest/bin/python -m pytest tests/ -q --tb=short
+
+  installed-package:
+    # What a user gets from PyPI: build the wheel, install it without the
+    # checkout on the path, and check real output against known figures. Catches
+    # files missing from the package and anything that only works in a checkout.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - run: pip install build
+      - run: python -m build
+      - run: |
+          python -m venv /tmp/wheel-env
+          /tmp/wheel-env/bin/pip install "$(ls dist/*.whl)[parquet]"
+      - name: Engine output matches the eval fixtures' expected figures
+        run: |
+          cp evals/fixtures/orders_90d.csv evals/fixtures/orders_flat_401d.csv evals/fixtures/expected.json /tmp/
+          cd /tmp
+          /tmp/wheel-env/bin/ecom --version
+          /tmp/wheel-env/bin/ecom validate orders_90d.csv
+          /tmp/wheel-env/bin/ecom query orders_90d.csv --period last-month > last_month.json
+          /tmp/wheel-env/bin/ecom query orders_90d.csv --period all --metrics customers,repeat_customers,repeat_rate > repeat.json
+          /tmp/wheel-env/bin/ecom query orders_flat_401d.csv --period 365d > flat.json
+          /tmp/wheel-env/bin/ecom review orders_90d.csv --output /tmp/review-out
+          /tmp/wheel-env/bin/python - <<'PY'
+          import json, math
+
+          expected = json.load(open("expected.json"))
+          want = expected["orders_90d"]["last_month"]
+          got = json.load(open("last_month.json"))
+          assert got["range"]["start"] == want["start"] and got["range"]["end"] == want["end"], got["range"]
+          for key in ("revenue", "orders", "aov", "customers"):
+              assert math.isclose(got["metrics"][key], want[key], abs_tol=0.01), (key, got["metrics"][key], want[key])
+
+          want = expected["orders_90d"]["repeat"]
+          got = json.load(open("repeat.json"))["metrics"]
+          assert got["customers"] == want["customers"] and got["repeat_customers"] == want["repeat_customers"], got
+          assert math.isclose(got["repeat_rate"], want["repeat_purchase_rate"], abs_tol=0.0001), got
+
+          flat = json.load(open("flat.json"))
+          assert flat["comparison"]["available"] is False, "a partly covered prior year must not become a growth rate"
+
+          review = json.load(open("/tmp/review-out/review.json"))
+          assert review["metadata"]["currency"] is None, "currency must not be assumed"
+          assert review["health"]["checks"], "review has no checks"
+          print("installed package output matches expected.json")
+          PY
+
+  launcher:
+    # The skill-local launcher installs the backend on first use. Lint the
+    # shell scripts, then run a real install with both uv and pip, on Linux
+    # and on macOS (older bash, BSD tools).
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - uses: astral-sh/setup-uv@v6
-      - run: shellcheck skills/ecom/scripts/ecom
+      - if: runner.os == 'macOS'
+        run: brew install shellcheck
+      - run: shellcheck skills/ecom/scripts/ecom skills/ecom-review/scripts/ecom evals/_lib/scaffold.sh
       - run: pip install -e ".[dev]"
       - run: pytest tests/test_launcher.py -v --tb=short
         env:
           ECOM_TEST_LAUNCHER: "1"
+      - name: The review skill's wrapper reaches the engine
+        run: |
+          export CLAUDE_ECOM_HOME="$RUNNER_TEMP/ecom-home"
+          skills/ecom-review/scripts/ecom query evals/fixtures/orders_90d.csv --period last-month > "$RUNNER_TEMP/out.json"
+          python -c "import json,sys; d=json.load(open(sys.argv[1])); assert d['metrics']['orders'] == 355, d['metrics']" "$RUNNER_TEMP/out.json"
 
   validate-plugin:
     runs-on: ubuntu-latest
