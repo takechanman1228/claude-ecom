@@ -16,10 +16,19 @@ from .checks import (
     build_action_candidates,
     build_top_issues,
 )
-from .metrics import ADJUSTMENT_DEFINITION, adjustment_mask, drop_adjustments
+from .metrics import (
+    ADJUSTMENT_DEFINITION,
+    POST_ORDER_DEFINITION,
+    ROW_TYPE_COLUMN,
+    adjustment_mask,
+    drop_adjustments,
+    product_revenue_rows,
+    validate_row_types,
+)
 from .periods import (
     PERIOD_DAYS,
     DataRange,
+    DataRangeError,
     PeriodRange,
     apply_data_range,
     complete_month_span,
@@ -103,8 +112,8 @@ def compute_period_summary(
     distinct orders of each segment (they add up to ``orders`` unless one
     order mixes rows of different segments).
 
-    Adjustment rows (``is_adjustment``: refund or cancellation documents with
-    their own order id) are part of ``revenue`` and are reported as
+    Post-order sales and legacy refund or cancellation documents are part
+    of ``revenue`` and are reported as
     ``adjustments`` (their sum) and ``adjustment_count`` (distinct ids), so
     ``new + returning + unknown customer revenue + adjustments == revenue``.
     They are not orders: orders, customers, the segments and the discount
@@ -670,12 +679,16 @@ def _build_metadata(orders: pd.DataFrame, attrs: dict | None = None, data_range:
     adj = adjustment_mask(orders)
     sales = orders.loc[~adj]
     dr = data_range
+    purchase_bounds = (
+        data_date_range(sales) if ROW_TYPE_COLUMN in orders else (dr.first_order, dr.last_order) if dr else None
+    )
+    first_purchase, last_purchase = purchase_bounds or (None, None)
     return {
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "data_start": _iso(dr.start) if dr else None,
         "data_end": _iso(dr.end) if dr else None,
-        "first_order_date": _iso(dr.first_order) if dr else None,
-        "last_order_date": _iso(dr.last_order) if dr else None,
+        "first_order_date": _iso(first_purchase),
+        "last_order_date": _iso(last_purchase),
         "declared_data_start": _iso(dr.declared_start) if dr else None,
         "declared_data_end": _iso(dr.declared_end) if dr else None,
         "as_of": _iso(dr.as_of) if dr else None,
@@ -689,7 +702,12 @@ def _build_metadata(orders: pd.DataFrame, attrs: dict | None = None, data_range:
         "revenue_definition": attrs.get("revenue_definition") or DEFAULT_REVENUE_DEFINITION,
         "grain": grain,
         "new_customer_definition": NEW_CUSTOMER_DEFINITION,
-        "adjustment_definition": ADJUSTMENT_DEFINITION,
+        "adjustment_definition": POST_ORDER_DEFINITION if ROW_TYPE_COLUMN in orders else ADJUSTMENT_DEFINITION,
+        **(
+            {key: attrs[key] for key in ("source_format", "timezone") if key in attrs}
+            if ROW_TYPE_COLUMN in orders
+            else {}
+        ),
     }
 
 
@@ -1321,11 +1339,23 @@ def _build_checks(
     # ===== Product checks =====
     key = "sku" if "sku" in orders.columns else "product_name" if "product_name" in orders.columns else None
 
-    # top20_revenue_concentration — Top-20% Revenue Concentration (orders-only approximation)
+    # top20_revenue_concentration — Top-20% Revenue Concentration
     if key:
-        product_rev = orders.groupby(key)["amount"].sum().sort_values(ascending=False)
+        product_rev = product_revenue_rows(all_rows).groupby(key)["amount"].sum().sort_values(ascending=False)
         total_rev = product_rev.sum()
-        if total_rev > 0 and len(product_rev) > 0:
+        if ROW_TYPE_COLUMN in orders and (total_rev <= 0 or (product_rev < 0).any()):
+            checks.append(
+                CheckResult(
+                    "top20_revenue_concentration",
+                    "product",
+                    "medium",
+                    "na",
+                    "Product revenue concentration is undefined with negative SKU revenue or a nonpositive total.",
+                    None,
+                    0.8,
+                )
+            )
+        elif total_rev > 0 and len(product_rev) > 0:
             top20_count = max(1, int(len(product_rev) * 0.2))
             top20_share = product_rev.head(top20_count).sum() / total_rev
             # At least one product, so with fewer than five products the top group is more than a fifth.
@@ -1376,7 +1406,7 @@ def _build_checks(
     # A file with one row per order holds one product per order, so it cannot
     # show an order with several products: the basket checks would read 0 and
     # fail whatever the store sells.
-    one_row_per_order = key is not None and not orders["order_id"].duplicated().any()
+    one_row_per_order = key is not None and ROW_TYPE_COLUMN not in orders and not orders["order_id"].duplicated().any()
     no_baskets = "not evaluated, the file has one row per order, so it cannot show orders with several products"
 
     # multi_item_order_rate — Multi-Item Order Rate
@@ -1436,7 +1466,7 @@ def _build_checks(
         from .periods import complete_month_span
         from .product import product_lifecycle
 
-        lifecycle = product_lifecycle(orders, data_range=data_range)
+        lifecycle = product_lifecycle(all_rows, data_range=data_range)
         span = complete_month_span(*data_range) if data_range else None
         n_months = span[1] - span[0] + 1 if span else 0
         staged = lifecycle["lifecycle_stage"].dropna() if len(lifecycle) else pd.Series(dtype=object)
@@ -1548,6 +1578,9 @@ def build_review_data(
     # Loader-provided facts about the file (currency, revenue definition, ...).
     # Read before anything can copy the frame and drop them.
     attrs = dict(getattr(orders, "attrs", None) or {})
+    validate_row_types(orders)
+    if attrs.get("source_format") == "shopify_api" and attrs.get("currency") == "mixed":
+        raise DataRangeError("Shopify sales span multiple currencies. Revenue requires a common currency.")
 
     ref_date = parse_date_option(ref_date, "--as-of")
     orders, drange = apply_data_range(orders, data_start=data_start, data_end=data_end, as_of=ref_date)
@@ -1596,12 +1629,13 @@ def build_review_data(
     currency = metadata["currency"] if metadata["currency"] not in (None, "mixed") else None
 
     if drange and (drange.declared_start or drange.declared_end):
+        date_label = "dated sale rows" if ROW_TYPE_COLUMN in orders else "orders"
         data_quality.append(
             {
                 "type": "declared_data_range",
                 "message": (
                     f"The data is treated as covering {drange.start.isoformat()} to {drange.end.isoformat()} "
-                    f"({drange.source_text()}); orders run from {drange.first_order.isoformat()} to "
+                    f"({drange.source_text()}); {date_label} run from {drange.first_order.isoformat()} to "
                     f"{drange.last_order.isoformat()}. Days inside the range without orders count as days of zero "
                     "sales."
                 ),
@@ -1620,17 +1654,23 @@ def build_review_data(
 
     if metadata["adjustment_count"]:
         amount = f"{metadata['total_adjustments']:,.2f}" + (f" {currency}" if currency else "")
+        detail = (
+            f"{metadata['adjustment_count']:,} order(s) have post-order sales ({amount} in all). "
+            f"{POST_ORDER_DEFINITION}"
+            if ROW_TYPE_COLUMN in orders
+            else (
+                f"{metadata['adjustment_count']:,} refund or cancellation document(s) with their own order id "
+                f"(amounts summing to a negative total, {amount} in all) are included in revenue as adjustments "
+                "and are not counted as orders, customers or purchases. Each period's summary.adjustments and "
+                "kpi_tree.adjustments show them; AOV is revenue before adjustments divided by orders."
+            )
+        )
         data_quality.append(
             {
                 "type": "adjustments",
                 "count": metadata["adjustment_count"],
                 "amount": metadata["total_adjustments"],
-                "message": (
-                    f"{metadata['adjustment_count']:,} refund or cancellation document(s) with their own order id "
-                    f"(amounts summing to a negative total, {amount} in all) are included in revenue as adjustments "
-                    "and are not counted as orders, customers or purchases. Each period's summary.adjustments and "
-                    "kpi_tree.adjustments show them; AOV is revenue before adjustments divided by orders."
-                ),
+                "message": detail,
             }
         )
 

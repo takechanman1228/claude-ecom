@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
 
 import click
 import pandas as pd
@@ -18,9 +19,11 @@ from claude_ecom.loader import (
     _read_table,
     load_orders,
 )
+from claude_ecom.metrics import adjustment_mask
 from claude_ecom.periods import DataRangeError, parse_date_option
 from claude_ecom.query import COMPARE_MODES, DEFAULT_METRICS, METRICS, NAMED_DIMS, PERIOD_FORMS, QueryError
 from claude_ecom.report import generate_review_json, review_json_filename
+from claude_ecom.shopify import API_VERSION as SHOPIFY_API_VERSION
 
 
 @click.group()
@@ -28,6 +31,56 @@ from claude_ecom.report import generate_review_json, review_json_filename
 def cli():
     """claude-ecom: Ecommerce data analytics toolkit."""
     pass
+
+
+@cli.group()
+def shopify():
+    """Work with exported Shopify sales data."""
+
+
+@shopify.command("convert")
+@click.argument("jsonl", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option(
+    "--shop",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Shop context JSON from the Admin API.",
+)
+@click.option(
+    "--status",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Bulk operation status JSON with objectCount and createdAt.",
+)
+@click.option("--expected-objects", type=click.IntRange(min=0), help="Override the status objectCount.")
+@click.option(
+    "--out", required=True, type=click.Path(file_okay=False, path_type=Path), help="Directory for orders.parquet."
+)
+@click.option("--api-version", default=SHOPIFY_API_VERSION, show_default=True, help="API version used for the export.")
+@click.option("--store", help="Shop identifier when the context omits it.")
+@click.option("--merge", is_flag=True, help="Replace orders present in the export in an existing orders.parquet.")
+@click.option("--allow-incomplete", is_flag=True, help="Write a standalone partial file with completeness warnings.")
+def shopify_convert(jsonl, shop, status, expected_objects, out, api_version, store, merge, allow_incomplete):
+    """Convert a local Shopify bulk-operation JSONL export to Parquet."""
+    from claude_ecom.shopify import IncompleteExport, convert
+
+    try:
+        result = convert(
+            jsonl,
+            json.loads(shop.read_text()),
+            out / "orders.parquet",
+            status=json.loads(status.read_text()) if status else None,
+            expected_objects=expected_objects,
+            api_version=api_version,
+            store=store,
+            merge=merge,
+            allow_incomplete=allow_incomplete,
+        )
+    except IncompleteExport as exc:
+        click.echo(f"Error: {exc}", err=True)
+        raise click.exceptions.Exit(2) from exc
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
 
 
 # ---------------------------------------------------------------------------
@@ -399,17 +452,13 @@ def _echo_load_summary(orders: pd.DataFrame) -> None:
     """What ``load_orders`` made of the file: the facts review and query will report."""
     attrs = dict(orders.attrs or {})
     n_rows = len(orders)
-    # Refund and cancellation documents are revenue adjustments, not orders: count them apart.
-    adjustment = (
-        orders["is_adjustment"].fillna(False).astype(bool)
-        if "is_adjustment" in orders.columns
-        else pd.Series(False, index=orders.index)
-    )
+    adjustment = adjustment_mask(orders)
     n_orders = int(orders.loc[~adjustment, "order_id"].nunique())
     n_adjustments = int(orders.loc[adjustment, "order_id"].nunique())
     orders_text = f"{n_orders:,} orders"
     if n_adjustments:
-        orders_text += f", {n_adjustments:,} refund or cancellation documents"
+        label = "orders with post-order sales" if "row_type" in orders else "refund or cancellation documents"
+        orders_text += f", {n_adjustments:,} {label}"
 
     dates = orders["order_date"].dropna()
     if len(dates):
@@ -443,6 +492,8 @@ def _echo_load_summary(orders: pd.DataFrame) -> None:
         ("Currency", currency_text),
         ("Revenue definition", definition),
     ]
+    if attrs.get("timezone"):
+        rows.append(("Time zone", attrs["timezone"]))
     if attrs.get("amount_source"):
         rows.append(("Amount source", attrs["amount_source"]))
     for label, value in rows:
@@ -480,7 +531,9 @@ def validate(orders_path, fmt, date_format, timezone):
 
     click.echo(f"Columns found: {list(sample.columns)}\n")
     detected = _format_from_columns(sample.columns) if fmt == "auto" else fmt
-    if detected == "shopify":
+    if sample.attrs.get("source_format") == "shopify_api":
+        click.echo("The file supplies normalized sale columns and schema metadata.")
+    elif detected == "shopify":
         _echo_shopify_mapping(sample.columns)
     else:
         _echo_generic_mapping(sample)

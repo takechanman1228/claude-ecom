@@ -15,15 +15,10 @@ def _safe_float(val: float) -> float:
     return float(val)
 
 
-# ---------------------------------------------------------------------------
-# Adjustments: refund and cancellation documents with their own order id
-# ---------------------------------------------------------------------------
-
-# Boolean column set by the loader: true for every row of an order id whose amounts sum to a negative total
-# (a refund or cancellation document with its own id, e.g. "C1001"). Such rows are part of revenue, but they
-# are not orders: order and customer counts, new/returning, repeat purchase, intervals, units and the product
-# analyses leave them out. A frame without the column has no adjustments.
+# The legacy flag describes separate refund and cancellation documents. Sale
+# ledgers carry the same order id on purchases and later adjustments.
 ADJUSTMENT_COLUMN = "is_adjustment"
+ROW_TYPE_COLUMN = "row_type"
 
 ADJUSTMENT_DEFINITION = (
     "Rows of order ids whose amounts sum to a negative total: refund or cancellation documents with their own "
@@ -33,8 +28,22 @@ ADJUSTMENT_DEFINITION = (
 )
 
 
+POST_ORDER_DEFINITION = (
+    "Post-order rows record refunds, returns and edits on their event dates. They are included in net revenue "
+    "and product revenue, but are not orders. Customer segments, purchase metrics and AOV use purchase rows. "
+    "New + returning + unknown customer revenue + adjustments equals revenue."
+)
+
+
+def validate_row_types(orders: pd.DataFrame) -> None:
+    if ROW_TYPE_COLUMN in orders and not orders[ROW_TYPE_COLUMN].isin(("purchase", "post_order")).all():
+        raise ValueError("row_type must be purchase or post_order on every row.")
+
+
 def adjustment_mask(orders: pd.DataFrame) -> pd.Series:
     """True for adjustment rows (see :data:`ADJUSTMENT_COLUMN`), aligned to ``orders.index``."""
+    if ROW_TYPE_COLUMN in orders:
+        return orders[ROW_TYPE_COLUMN].eq("post_order")
     if ADJUSTMENT_COLUMN not in orders.columns:
         return pd.Series(False, index=orders.index)
     col = orders[ADJUSTMENT_COLUMN]
@@ -47,7 +56,7 @@ def adjustment_mask(orders: pd.DataFrame) -> pd.Series:
 
 def drop_adjustments(orders: pd.DataFrame) -> pd.DataFrame:
     """*orders* without adjustment rows (the same frame when there are none); ``attrs`` are kept."""
-    if ADJUSTMENT_COLUMN not in orders.columns:
+    if ROW_TYPE_COLUMN not in orders and ADJUSTMENT_COLUMN not in orders:
         return orders
     mask = adjustment_mask(orders)
     if not mask.any():
@@ -55,6 +64,11 @@ def drop_adjustments(orders: pd.DataFrame) -> pd.DataFrame:
     out = orders.loc[~mask]
     out.attrs = dict(getattr(orders, "attrs", None) or {})
     return out
+
+
+def product_revenue_rows(orders: pd.DataFrame) -> pd.DataFrame:
+    """Ledgers attribute post-order revenue to products; legacy documents cannot do so."""
+    return orders if ROW_TYPE_COLUMN in orders else drop_adjustments(orders)
 
 
 def compute_revenue_kpis(orders: pd.DataFrame) -> dict:
@@ -181,20 +195,23 @@ def compute_product_kpis(orders: pd.DataFrame, products: pd.DataFrame) -> dict:
     ``orders`` should have per-line-item rows with ``sku`` or ``product_name``.
     Adjustment rows (refund or cancellation documents) are left out.
     """
+    revenue_rows = product_revenue_rows(orders)
     orders = drop_adjustments(orders)
-    total_revenue = orders["amount"].sum()
+    total_revenue = revenue_rows["amount"].sum()
 
     # Product revenue ranking
     if "sku" in orders.columns:
-        prod_rev = orders.groupby("sku")["amount"].sum().sort_values(ascending=False)
+        prod_rev = revenue_rows.groupby("sku")["amount"].sum().sort_values(ascending=False)
     elif "product_name" in orders.columns:
-        prod_rev = orders.groupby("product_name")["amount"].sum().sort_values(ascending=False)
+        prod_rev = revenue_rows.groupby("product_name")["amount"].sum().sort_values(ascending=False)
     else:
         prod_rev = pd.Series(dtype=float)
 
     # Pareto — top 20% share
     top20_n = int(max(1, len(prod_rev) * 0.2))
     top20_share = prod_rev.iloc[:top20_n].sum() / total_revenue if total_revenue else 0
+    if ROW_TYPE_COLUMN in orders and (total_revenue <= 0 or (prod_rev < 0).any() or not 0 <= top20_share <= 1):
+        top20_share = float("nan")
 
     # Multi-item order rate: orders with 2+ *distinct* products (a product split
     # across two rows of the same order is still one product). Falls back to
@@ -223,6 +240,7 @@ def order_level(orders: pd.DataFrame) -> pd.DataFrame:
     ``order_date`` is the earliest timestamp seen for the order. Rows with a
     missing customer or order id are dropped.
     """
+    orders = drop_adjustments(orders)
     return orders.groupby(["customer_id", "order_id"], sort=False)["order_date"].min().reset_index()
 
 

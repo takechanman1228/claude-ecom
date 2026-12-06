@@ -21,7 +21,7 @@ from datetime import date, timedelta
 import numpy as np
 import pandas as pd
 
-from .metrics import adjustment_mask
+from .metrics import POST_ORDER_DEFINITION, ROW_TYPE_COLUMN, adjustment_mask, validate_row_types
 from .periods import (
     DataRangeError,
     PeriodRange,
@@ -482,9 +482,9 @@ def _range_metrics(orders: pd.DataFrame, frame: pd.DataFrame, rng: PeriodRange, 
     out["repeat_rate"] = _ratio(repeat, customers)
 
     if "quantity" in frame.columns:
-        units = float(part["_qty"].sum())
+        units = None if ROW_TYPE_COLUMN in part and part["_qty"].isna().any() else float(part["_qty"].sum())
         out["units"] = units
-        out["items_per_order"] = _ratio(units, n_orders)
+        out["items_per_order"] = _ratio(units, n_orders) if units is not None else None
     else:
         out["units"] = None
         out["items_per_order"] = None
@@ -578,6 +578,8 @@ def _group_aggregate(part: pd.DataFrame, key: str) -> pd.DataFrame:
     agg["attributed_revenue"] = by_sale["_attributed_amount"].sum().reindex(agg.index).fillna(0.0)
     if "quantity" in part.columns:
         agg["units"] = grouped["_qty"].sum()
+        if ROW_TYPE_COLUMN in part:
+            agg["units"] = agg["units"].where(grouped["_qty"].count().eq(grouped.size()))
     if "discount" in part.columns:
         agg["discounts"] = grouped["_disc"].sum()
     return agg
@@ -597,7 +599,7 @@ def _finish_row(row: dict, names: list[str]) -> dict:
         # Revenue without a customer id has no customer to divide by.
         "revenue_per_customer": _ratio(row.get("attributed_revenue", order_revenue), customers),
         "units": row.get("units"),
-        "items_per_order": _ratio(row["units"], n_orders) if row.get("units") is not None else None,
+        "items_per_order": _ratio(row["units"], n_orders) if pd.notna(row.get("units")) else None,
         "discounts": row.get("discounts"),
         "discount_rate": (
             _ratio(row["discounts"], order_revenue + row["discounts"]) if row.get("discounts") is not None else None
@@ -704,6 +706,8 @@ def _with_customer_type(part: pd.DataFrame, first_day: pd.Series, rng: PeriodRan
     fo = part["customer_id"].map(first_day)
     is_new = (fo >= pd.Timestamp(rng.start)) & (fo <= pd.Timestamp(rng.end))
     part["_customer_type"] = np.where(part["customer_id"].isna(), "unknown", np.where(is_new, "new", "returning"))
+    if ROW_TYPE_COLUMN in part:
+        part.loc[part["_is_adj"], "_customer_type"] = "adjustments"
     return part
 
 
@@ -719,13 +723,9 @@ def _group_breakdown(
     total_revenue: float,
     adjustments: float = 0.0,
 ) -> dict:
-    """Rows per group over the orders in the range; adjustment rows are reported once, beside them.
-
-    *total_revenue* is the base of ``revenue_share``: revenue from orders in
-    the range, before adjustments, so shares lie between 0 and 1. Rows, the
-    truncated remainder and ``adjustments`` add up to the range's revenue.
-    """
-    sales = frame[~frame["_is_adj"]]
+    """Group ledger revenue by the row's attributes, or report legacy adjustments alongside the groups."""
+    ledger = ROW_TYPE_COLUMN in frame
+    sales = frame if ledger else frame[~frame["_is_adj"]]
     part = _slice(sales, rng)
     prior = _slice(sales, cmp_rng) if cmp_rng is not None else None
 
@@ -740,9 +740,11 @@ def _group_breakdown(
     agg = _group_aggregate(part, col)
     if prior is not None:
         prior_rev = prior.groupby(col, dropna=False, sort=False)["amount"].sum().rename("prior_revenue")
-        agg = agg.join(prior_rev, how="outer")
-        for c in agg.columns:
-            agg[c] = agg[c].fillna(0)
+        if ledger and "units" in agg:
+            unknown_units = agg.index[agg["units"].isna()]
+        agg = agg.join(prior_rev, how="outer").fillna(0)
+        if ledger and "units" in agg:
+            agg.loc[unknown_units, "units"] = np.nan
         agg["revenue_delta"] = agg["revenue"] - agg["prior_revenue"]
 
     if sort == "delta" and prior is not None:
@@ -751,6 +753,15 @@ def _group_breakdown(
         order = agg["revenue"].sort_values(ascending=False, kind="stable").index
     agg = agg.loc[order]
 
+    share_base = total_revenue
+    share_reason = None
+    if ledger:
+        share_groups = (
+            agg["revenue"].drop(index="adjustments", errors="ignore") if by == "customer_type" else agg["revenue"]
+        )
+        share_base = float(share_groups.sum())
+        if share_base <= 0 or (share_groups < 0).any():
+            share_reason = "Revenue shares require a positive total and nonnegative group revenue."
     total_groups = len(agg)
     shown = agg.head(top) if top and top > 0 else agg
 
@@ -759,9 +770,10 @@ def _group_breakdown(
         raw = raw.to_dict()
         row: dict = {"key": None if pd.isna(key) else (key.item() if hasattr(key, "item") else key)}
         row.update(_finish_row(raw, names))
-        row["revenue_share"] = (
-            _round_metric("repeat_rate", _ratio(raw["revenue"], total_revenue)) if total_revenue > 0 else None
-        )
+        share = None
+        if share_base > 0 and not share_reason and not (ledger and by == "customer_type" and key == "adjustments"):
+            share = _round_metric("repeat_rate", _ratio(raw["revenue"], share_base))
+        row["revenue_share"] = share
         if prior is not None:
             row["prior_revenue"] = round(float(raw["prior_revenue"]), 2)
             row["revenue_delta"] = round(float(raw["revenue_delta"]), 2)
@@ -773,15 +785,25 @@ def _group_breakdown(
         out["column"] = col
     omitted = total_groups - len(shown)
     if omitted > 0:
-        omitted_revenue = float(agg["revenue"].iloc[len(shown) :].sum())
+        rest = agg["revenue"].iloc[len(shown) :]
+        omitted_revenue = float(rest.sum())
+        share_revenue = (
+            rest.drop(index="adjustments", errors="ignore").sum()
+            if ledger and by == "customer_type"
+            else (omitted_revenue)
+        )
         out["truncated"] = {
             "total_groups": int(total_groups),
             "shown": int(len(shown)),
             "omitted_groups": int(omitted),
             "omitted_revenue": round(omitted_revenue, 2),
-            "omitted_revenue_share": _round_metric("repeat_rate", _ratio(omitted_revenue, total_revenue)),
+            "omitted_revenue_share": (
+                _round_metric("repeat_rate", _ratio(share_revenue, share_base)) if not share_reason else None
+            ),
         }
-    if adjustments:
+    if share_reason:
+        out["revenue_share_reason"] = share_reason
+    if adjustments and not ledger:
         out["adjustments"] = round(float(adjustments), 2)
     out["sorted_by"] = "revenue_delta" if (sort == "delta" and prior is not None) else "revenue"
     return out
@@ -851,6 +873,12 @@ def run_query(
         raise QueryError("--top must be 0 (no limit) or a positive number.")
 
     attrs = dict(getattr(orders, "attrs", {}) or {})
+    validate_row_types(orders)
+    ledger = ROW_TYPE_COLUMN in orders
+    if attrs.get("source_format") == "shopify_api" and attrs.get("currency") == "mixed":
+        raise QueryError(
+            "Shopify sales span multiple currencies. Revenue requires a common currency.", kind="mixed_currency"
+        )
     warnings: list[dict] = []
     for w in attrs.get("load_warnings") or []:
         warnings.append(w if isinstance(w, dict) else {"type": "load", "message": str(w)})
@@ -951,6 +979,13 @@ def run_query(
     if not in_data:
         current = {name: None for name in METRICS}
     metrics_out = {name: _round_metric(name, current[name]) for name in names}
+    if ledger and "_qty" in frame and frame["_qty"].isna().any() and {"units", "items_per_order"}.intersection(names):
+        warnings.append(
+            {
+                "type": "missing_quantity",
+                "message": "Units and items per order are null where a purchase row has no quantity.",
+            }
+        )
 
     # --- comparison --------------------------------------------------------
     cmp_rng = comparison_range(resolved, compare)
@@ -1094,15 +1129,18 @@ def run_query(
         )
     if in_data and current_core["adjustment_count"]:
         adj_total = float(current_core["adjustments"])
-        warnings.append(
-            {
-                "type": "adjustments",
-                "message": f"{current_core['adjustment_count']} refund or cancellation document(s) with their own "
+        adjustment_message = (
+            f"{current_core['adjustment_count']} order(s) have post-order sales in the range ({adj_total:,.2f}). "
+            f"{POST_ORDER_DEFINITION}"
+            if ledger
+            else (
+                f"{current_core['adjustment_count']} refund or cancellation document(s) with their own "
                 f"order id fall in the range, totalling {adj_total:,.2f} (metric adjustments). They are included "
                 "in revenue but are not orders: orders, customers, units, AOV and revenue shares leave them out, "
-                "and new + returning + unknown customer revenue + adjustments = revenue.",
-            }
+                "and new + returning + unknown customer revenue + adjustments = revenue."
+            )
         )
+        warnings.append({"type": "adjustments", "message": adjustment_message})
     if in_data and "new_customer_revenue_share" in names and current["new_customer_revenue_share"] is None:
         from .review_engine import segment_revenue_shares
 
@@ -1159,6 +1197,13 @@ def run_query(
     if breakdown:
         defined += [m for m in breakdown["metrics"] if m not in defined]
     definitions = {name: METRICS[name][2] for name in defined}
+    if ledger:
+        if "adjustments" in definitions:
+            definitions["adjustments"] = POST_ORDER_DEFINITION
+        if "orders" in definitions:
+            definitions["orders"] = "Distinct order ids on purchase rows in the range."
+        if "unknown_customer_revenue" in definitions:
+            definitions["unknown_customer_revenue"] = "Purchase revenue from orders without a customer id."
     if breakdown and by not in TIME_DIMS:
         definitions["breakdown.orders"] = (
             "Distinct orders containing the group; an order spanning several groups is counted in each."
@@ -1166,6 +1211,8 @@ def run_query(
         definitions["breakdown.revenue_share"] = (
             "Group revenue / revenue from orders in the range (before adjustments); null when that is zero."
         )
+        if ledger and by != "customer_type":
+            definitions["breakdown.revenue_share"] = "Group net revenue divided by total net revenue."
         if "adjustments" in breakdown:
             definitions["breakdown.adjustments"] = (
                 "Adjustment rows in the range (refund or cancellation documents with their own order id), left out "
@@ -1186,6 +1233,12 @@ def run_query(
             "of data precedes the comparison range (new vs returning is then not comparable); aov_effect then "
             "holds the whole change in AOV. Same calculation as review.json drivers."
         )
+        if ledger:
+            definitions["comparison.drivers"] = definitions["comparison.drivers"].replace(
+                "refunds with their own id", "post-order sales"
+            )
+    if ledger and breakdown and "aov" in breakdown["metrics"] and by not in TIME_DIMS:
+        definitions["breakdown.aov"] = "Group purchase revenue divided by orders containing the group."
     if comparison.get("per_day_change"):
         definitions["comparison.per_day_change"] = (
             "Change in revenue per day and orders per day, given when the range and the comparison range have "
@@ -1196,10 +1249,18 @@ def run_query(
             "new = the customer's first order in the supplied data is inside the range; returning = it is earlier; "
             "unknown = orders without a customer id."
         )
+        if ledger:
+            definitions["customer_type"] += " Post-order sales are reported under adjustments."
 
     grain = attrs.get("grain")
     if not grain:
         grain = "line_item" if frame["order_id"].duplicated().any() else "order"
+
+    first_purchase, last_purchase = drange.first_order.isoformat(), drange.last_order.isoformat()
+    if ledger:
+        purchase_days = frame.loc[~frame["_is_adj"], "_day"]
+        first_purchase = purchase_days.min().date().isoformat() if len(purchase_days) else None
+        last_purchase = purchase_days.max().date().isoformat() if len(purchase_days) else None
 
     result = {
         "range": range_block,
@@ -1208,8 +1269,8 @@ def run_query(
             # order date; never past --as-of.
             "start": data_start.isoformat(),
             "end": data_end.isoformat(),
-            "first_order_date": drange.first_order.isoformat(),
-            "last_order_date": drange.last_order.isoformat(),
+            "first_order_date": first_purchase,
+            "last_order_date": last_purchase,
             "declared_start": drange.declared_start.isoformat() if drange.declared_start else None,
             "declared_end": drange.declared_end.isoformat() if drange.declared_end else None,
             "as_of": anchor.isoformat(),
@@ -1218,6 +1279,7 @@ def run_query(
             "revenue_basis": attrs.get("revenue_basis") or "unknown",
             "grain": grain,
             "rows": int(len(frame)),
+            **({key: attrs[key] for key in ("source_format", "timezone") if key in attrs} if ledger else {}),
         },
         "metrics": metrics_out,
         "comparison": comparison,

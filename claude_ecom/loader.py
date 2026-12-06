@@ -57,6 +57,7 @@ or says in a load warning what it did, or stops with a ``ValueError``.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import warnings as _stdlib_warnings
@@ -64,6 +65,9 @@ from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
+
+from .metrics import ROW_TYPE_COLUMN, adjustment_mask, validate_row_types
+from .shopify import META_KEY
 
 # ---------------------------------------------------------------------------
 # Column mappings — Shopify export → internal canonical names
@@ -683,7 +687,15 @@ def _read_table(path: str, nrows: int | None = None) -> pd.DataFrame:
     """
     name = str(path)
     if name.lower().endswith((".parquet", ".pq")):
+        from pyarrow.parquet import read_schema
+
         df = pd.read_parquet(path)
+        encoded = (read_schema(path).metadata or {}).get(META_KEY)
+        if encoded is not None:
+            attrs = json.loads(encoded)
+            if not isinstance(attrs, dict):
+                raise ValueError("claude_ecom Parquet metadata must be a JSON object.")
+            df.attrs = {**attrs, "_normalized_parquet": True}
         return df.head(nrows) if nrows else df
     if os.path.isfile(name) and os.path.getsize(name) == 0:
         raise ValueError(f"{name} has no order rows: the file is empty (no header line either).")
@@ -702,11 +714,11 @@ def _format_from_columns(columns) -> str:
 
 
 def detect_format(path: str) -> str:
-    """Detect the file format by inspecting column names.
-
-    Returns ``"shopify"`` (a Shopify admin order export) or ``"generic"``.
-    """
-    return _format_from_columns(_read_table(path, nrows=5).columns)
+    """Detect the file format from schema metadata or CSV column names."""
+    sample = _read_table(path, nrows=5)
+    if sample.attrs.get("_normalized_parquet") and sample.attrs.get("source_format"):
+        return sample.attrs["source_format"]
+    return _format_from_columns(sample.columns)
 
 
 # ---------------------------------------------------------------------------
@@ -2348,7 +2360,12 @@ def _normalise_generic_orders(
     )
     df = df.reset_index(drop=True)
     codes, uniques = pd.factorize(df["order_id"])
-    if len(uniques) < len(df):
+    validate_row_types(df)
+    if ROW_TYPE_COLUMN in df:
+        purchase = ~adjustment_mask(df)
+        dates = _unify_order_dates(df.loc[purchase], codes[purchase.to_numpy()], warnings)["order_date"]
+        df.loc[purchase, "order_date"] = dates
+    elif len(uniques) < len(df):
         df = _unify_order_dates(df, codes, warnings)
 
     if _DUP_COLUMN in df.columns:
@@ -2377,12 +2394,13 @@ def _normalise_generic_orders(
                 f"Amount column '{amount_source}' may include tax and/or shipping: the file also has "
                 f"{', '.join(repr(c) for c in tax_shipping)}.{hint} Revenue is used as supplied.",
             )
-    df = _mark_adjustments(df, codes, warnings, currency_hint)
+    if ROW_TYPE_COLUMN not in df and "is_adjustment" not in df:
+        df = _mark_adjustments(df, codes, warnings, currency_hint)
     df, currency = _resolve_currency(df, warnings)
 
     # Counted in orders, like the Shopify loader and the engine (a line-item file
     # has several rows per order); adjustment documents are not orders.
-    real = ~df["is_adjustment"].to_numpy()
+    real = ~adjustment_mask(df).to_numpy()
     no_customer = df["customer_id"].isna().to_numpy() & real
     if no_customer.any():
         revenue = _fmt_money(float(df.loc[no_customer, "amount"].sum()), currency)
@@ -2457,7 +2475,20 @@ def load_orders(
         fmt = _format_from_columns(df.columns)
     declared = currency.strip().upper() if currency else None
     options = {"date_format": date_format, "timezone": timezone, "declared_currency": declared}
-    if fmt == "shopify":
+    if df.attrs.get("source_format") == "shopify_api" and timezone and timezone != df.attrs.get("timezone"):
+        raise ValueError("The declared time zone differs from the Shopify sale dates stored in the file.")
+    if df.attrs.pop("_normalized_parquet", False):
+        validate_row_types(df)
+        if df.attrs.get("source_format") == "shopify_api":
+            if ROW_TYPE_COLUMN not in df:
+                raise ValueError("Shopify sales Parquet requires a row_type column.")
+            if "order_date" in df and (
+                not pd.api.types.is_datetime64_any_dtype(df["order_date"])
+                or df["order_date"].dt.tz is not None
+                or df["order_date"].isna().any()
+            ):
+                raise ValueError("Shopify sale dates must be non-null local timestamps.")
+    elif fmt == "shopify":
         df = _normalise_shopify_orders(df, **options)
     else:
         df = _normalise_generic_orders(df, **options)
