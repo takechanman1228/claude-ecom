@@ -230,6 +230,30 @@ def resolve_period(
 ) -> ResolvedPeriod:
     """Turn ``--period`` / ``--start`` / ``--end`` into a concrete date range.
 
+    A period that parses but names no real date (year 0, a trailing window of
+    more days than a date can hold) is bad input like any other, not a
+    failure to load the file.
+    """
+    try:
+        return _resolve_period(period, start, end, as_of, data_start, data_end)
+    except QueryError:
+        raise
+    except (ValueError, OverflowError) as exc:
+        raise QueryError(
+            f"Unusable --period {period!r} ({exc}). Use one of: {PERIOD_FORMS}.", valid=PERIOD_FORMS
+        ) from exc
+
+
+def _resolve_period(
+    period: str | None,
+    start: str | date | None,
+    end: str | date | None,
+    as_of: date,
+    data_start: date,
+    data_end: date,
+) -> ResolvedPeriod:
+    """The resolution itself; see :func:`resolve_period`.
+
     Relative periods are anchored to *as_of* (the last order date unless given).
     ``last-*`` periods are the most recent *complete* calendar period: if
     *as_of* is the final day of its month/quarter/year, that period counts.

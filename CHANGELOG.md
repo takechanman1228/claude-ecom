@@ -49,7 +49,8 @@ are deliberate:
   wider range, and days inside it without orders count as zero sales.
 - **Month-over-month checks** skip a partial latest month, compare the last
   two complete months, and compare revenue and orders as averages per day,
-  so a 28-day February is not a decline against a 31-day January.
+  so a 28-day February is not a decline against a 31-day January. A complete
+  month without any orders is a fall to zero, not a month to skip.
 - **Periods still in progress** (`this-month`, `this-quarter`, `this-year`)
   are compared with the same number of days at the start of the previous
   period. When that period is shorter, no change is reported.
@@ -77,6 +78,8 @@ are deliberate:
     rule per column, with a warning.
   - Dates given as numbers such as 20250113 are read as dates; they could
     land in 1970.
+  - A discount column written with minus signs is read as amounts given
+    away (with a warning); it produced negative discount rates.
 - **Shopify exports:** exact duplicate rows are dropped with a warning, and
   an order without a discount has a discount of exactly zero (allocation
   left a float residue that counted it as discounted).
@@ -177,8 +180,8 @@ are deliberate:
   provides the `ecom` command.
 - Speed: per-customer Python loops replaced with vectorised pandas. Full
   review on synthetic data (M-series Mac): 200k rows from 59 s to about 1 s,
-  1M rows from 145 s to 3 to 4 s. `ecom query` answers on a 1M-row file in
-  about 1 s including load.
+  1M rows from 145 s to about 4 s (about 7 s on pandas 2). `ecom query`
+  answers on a 1M-row file in 1 to 2 s including load.
 - `ecom review` writes its progress messages to stderr.
 
 ### Fixed
@@ -196,9 +199,10 @@ are deliberate:
   covers 364 days, not 363).
 - The finding clusters the skill reads about are now written to review.json
   (`health.clusters`).
-- An empty or header-only file ends with a one-line message and a non-zero
-  exit status (`ecom query` returns a JSON error) instead of a traceback or
-  failed checks.
+- An empty or header-only file, or one in which no usable order remains
+  (every order cancelled, for example), ends with a message and a non-zero
+  exit status (`ecom query` returns a JSON error) instead of a traceback,
+  failed checks or an all-zero review.json.
 
 ### Removed
 - SessionStart hook (`hooks/hooks.json`) and `bin/ecom`. Per Claude Code's

@@ -22,9 +22,11 @@ from .periods import (
     DataRange,
     PeriodRange,
     apply_data_range,
+    complete_month_span,
     compute_data_coverage,
     data_date_range,
     missing_days_rule,
+    month_label,
     parse_date_option,
     prior_trailing_window,
     trailing_window,
@@ -753,6 +755,12 @@ def _mom_pair(rev_kpis: dict, orders: pd.DataFrame, data_range: tuple[date, date
     partly covers has unknown, not zero, sales for the missing days. A month
     inside the data with no orders at all is a zero base, so the change from
     it is undefined.
+
+    The monthly series only holds months with orders. When the latest
+    complete month of the data range is not among them, it had no sales:
+    the result then carries ``"zero_current": "YYYY-MM"`` with ``current``
+    ``None`` and ``base`` pointing at the month before it, so the checks
+    report a fall to zero instead of an older, healthier pair.
     """
     none = {"current": None, "base": None, "excluded_latest": False, "reason": None}
     months = list(rev_kpis.get("monthly_revenue", {}).keys())
@@ -777,6 +785,27 @@ def _mom_pair(rev_kpis: dict, orders: pd.DataFrame, data_range: tuple[date, date
         latest_partial = bool(rev_kpis.get("partial_last_month", False))
     else:
         latest_partial = not latest_complete
+    span = complete_month_span(rng[0], rng[1]) if rng is not None else None
+    if span is not None:
+        labels = [str(m) for m in months]
+        latest_label = month_label(span[1])
+        if latest_label not in labels:
+            # The data covers this month from its first to its last day and it has no orders.
+            if span[1] - 1 < span[0]:
+                reason = "not evaluated, fewer than two complete months"
+                return {**none, "excluded_latest": latest_partial, "reason": reason}
+            prev_label = month_label(span[1] - 1)
+            if prev_label not in labels:
+                reason = f"undefined (no orders in {prev_label} or {latest_label})"
+                return {**none, "excluded_latest": latest_partial, "reason": reason}
+            return {
+                "current": None,
+                "base": labels.index(prev_label) - len(labels),
+                "excluded_latest": latest_partial,
+                "reason": None,
+                "zero_current": latest_label,
+            }
+
     cur = -2 if latest_partial else -1
     base = cur - 1
     if len(months) < -base:
@@ -823,6 +852,7 @@ def _mom_checks(rev_kpis: dict, orders: pd.DataFrame, data_range: tuple[date, da
     pair = _mom_pair(rev_kpis, orders, data_range)
     suffix = " (partial month excluded)" if pair["excluded_latest"] else ""
     cur_i, base_i = pair["current"], pair["base"]
+    zero_current = pair.get("zero_current")
     months = list(rev_kpis.get("monthly_revenue", {}).keys())
 
     def revenue_grade(v: float) -> str:
@@ -862,6 +892,16 @@ def _mom_checks(rev_kpis: dict, orders: pd.DataFrame, data_range: tuple[date, da
                 reason = "not evaluated, fewer than two complete months"
             else:
                 reason = "not evaluated, no monthly series"
+        elif zero_current:
+            # The latest complete month had no orders: revenue and orders fell to zero, AOV has no orders to average.
+            base_val = _to_float(vals[base_i]) if len(vals) >= -base_i else float("nan")
+            if not per_day:
+                reason = f"undefined (no orders in {zero_current})"
+            elif base_val > 0:
+                change = -1.0
+                basis = f" (no orders in {zero_current}, vs {months[base_i]})"
+            else:
+                reason = f"undefined (zero base month {months[base_i]})"
         if math.isnan(change):
             out.append(CheckResult(check_id, "revenue", "high", "na", f"{label}: {reason}{suffix}", None, threshold))
         else:

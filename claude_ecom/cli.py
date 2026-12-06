@@ -168,6 +168,13 @@ def review(
         _load_fail(orders_path, exc)
     if nrows:
         click.echo(f"  (limited to {nrows:,} rows)", err=True)
+    if orders.empty:
+        # Every row was excluded (all orders cancelled, no usable dates...): say why and write nothing,
+        # so no review is built from an empty table.
+        for warning in orders.attrs.get("load_warnings") or []:
+            click.echo(f"  - [{warning.get('type')}] {warning.get('message')}", err=True)
+        click.echo(f"Error: no usable order rows in {orders_path}; no review was written.", err=True)
+        sys.exit(1)
 
     click.echo("Building review...", err=True)
     try:
@@ -392,7 +399,17 @@ def _echo_load_summary(orders: pd.DataFrame) -> None:
     """What ``load_orders`` made of the file: the facts review and query will report."""
     attrs = dict(orders.attrs or {})
     n_rows = len(orders)
-    n_orders = int(orders["order_id"].nunique())
+    # Refund and cancellation documents are revenue adjustments, not orders: count them apart.
+    adjustment = (
+        orders["is_adjustment"].fillna(False).astype(bool)
+        if "is_adjustment" in orders.columns
+        else pd.Series(False, index=orders.index)
+    )
+    n_orders = int(orders.loc[~adjustment, "order_id"].nunique())
+    n_adjustments = int(orders.loc[adjustment, "order_id"].nunique())
+    orders_text = f"{n_orders:,} orders"
+    if n_adjustments:
+        orders_text += f", {n_adjustments:,} refund or cancellation documents"
 
     dates = orders["order_date"].dropna()
     if len(dates):
@@ -421,7 +438,7 @@ def _echo_load_summary(orders: pd.DataFrame) -> None:
     rows = [
         ("Source format", attrs.get("source_format") or "unknown"),
         ("Grain", grain_text),
-        ("Rows", f"{n_rows:,} ({n_orders:,} orders)"),
+        ("Rows", f"{n_rows:,} ({orders_text})"),
         ("Date range", date_range),
         ("Currency", currency_text),
         ("Revenue definition", definition),

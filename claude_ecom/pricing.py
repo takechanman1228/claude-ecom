@@ -181,6 +181,8 @@ def margin_analysis(orders: pd.DataFrame, cost_col: str = "cost") -> MarginResul
     if cost_col not in orders.columns:
         return MarginResult(overall_margin=float("nan"), margin_by_category={}, negative_margin_categories=[])
 
+    # Costs may arrive as text (a column the loader left alone): read them as numbers.
+    orders = orders.assign(**{cost_col: pd.to_numeric(orders[cost_col], errors="coerce")})
     revenue = orders["amount"].sum()
     cost = orders[cost_col].sum()
     overall = (revenue - cost) / revenue if revenue else 0

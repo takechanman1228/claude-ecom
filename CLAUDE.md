@@ -75,8 +75,9 @@ sits in one, otherwise `claude-ecom==<VERSION>` from PyPI. Skills call it by
 path (`${CLAUDE_SKILL_DIR}/scripts/ecom`); nothing is put on PATH. Its stdout
 belongs to the engine; launcher messages go to stderr.
 
-Validate with `claude plugin validate . --strict`; test live with
-`claude --plugin-dir .`. SKILL.md body must avoid `$` immediately
+Validate with `claude plugin validate .` (CI does the same; `--strict` turns
+the warning about this `CLAUDE.md` at the plugin root into a failure); test
+live with `claude --plugin-dir .`. SKILL.md body must avoid `$` immediately
 followed by a digit (positional-argument substitution).
 
 ## Commands

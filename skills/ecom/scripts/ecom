@@ -117,13 +117,15 @@ run_logged() {
 }
 
 install_backend() {
-    local want="$1" spec
+    local want="$1" spec src_copy=""
     # The parquet extra (pyarrow) is included so Parquet exports load too.
     if [ -n "${SOURCE_ROOT}" ]; then
         # Build from a private copy: setuptools writes build/ and *.egg-info
         # next to the sources, which fails in a read-only plugin directory
         # and races when two installs share one checkout.
-        local src_copy="${DATA_DIR}/src"
+        # The folder name is the launcher's own, so nothing else in a
+        # user-chosen CLAUDE_ECOM_HOME is ever removed.
+        src_copy="${DATA_DIR}/.ecom-build-src"
         rm -rf "${src_copy}"
         mkdir -p "${src_copy}"
         cp "${SOURCE_ROOT}/pyproject.toml" "${SOURCE_ROOT}/README.md" "${src_copy}/" ||
@@ -161,7 +163,7 @@ install_backend() {
             die "could not install ${spec} (needs network access on first run; see the log above)"
     fi
 
-    rm -rf "${DATA_DIR}/src"
+    [ -n "${src_copy}" ] && rm -rf "${src_copy}"
     [ -x "${VENV_DIR}/bin/ecom" ] || die "install finished but ${VENV_DIR}/bin/ecom is missing"
     printf '%s' "${want}" > "${STAMP_FILE}"
     log "backend ${want} ready"

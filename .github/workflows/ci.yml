@@ -12,12 +12,15 @@ jobs:
     strategy:
       matrix:
         python-version: ["3.10", "3.11", "3.12"]
+        # The launcher installs the parquet extra (pyarrow), which also changes
+        # how pandas stores text, so the suite runs with and without it.
+        extras: ["dev", "dev,parquet"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - run: pip install -e ".[dev]"
+      - run: pip install -e ".[${{ matrix.extras }}]"
       # Includes the launcher's static checks (tests/test_launcher.py).
       - run: pytest tests/ -v --tb=short
 
@@ -42,6 +45,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: npm install -g @anthropic-ai/claude-code
+      # Not --strict: it turns the warning about CLAUDE.md at the plugin root
+      # (project instructions, not plugin context) into a failure.
       - run: claude plugin validate .
 
   lint:

@@ -57,7 +57,6 @@ or says in a load warning what it did, or stops with a ``ValueError``.
 
 from __future__ import annotations
 
-import importlib.util
 import os
 import re
 import warnings as _stdlib_warnings
@@ -163,7 +162,6 @@ _ZERO_DECIMAL_SYMBOLS = ("¥", "￥", "₩", "₫")
 
 # The text dtype pandas uses for strings: "str" on pandas 3, object on pandas 2.
 _TEXT_DTYPE = pd.Series(["x"]).dtype
-_HAS_PYARROW = importlib.util.find_spec("pyarrow") is not None
 
 # ---------------------------------------------------------------------------
 # Column alias auto-mapping for arbitrary CSV formats
@@ -689,11 +687,9 @@ def _read_table(path: str, nrows: int | None = None) -> pd.DataFrame:
         return df.head(nrows) if nrows else df
     if os.path.isfile(name) and os.path.getsize(name) == 0:
         raise ValueError(f"{name} has no order rows: the file is empty (no header line either).")
-    if nrows is None and _HAS_PYARROW:
-        try:
-            return pd.read_csv(path, dtype=str, engine="pyarrow")
-        except Exception:  # noqa: BLE001 - quoting/encoding the pyarrow reader rejects: use pandas' own reader
-            pass
+    # pandas' own parser only: with ``engine="pyarrow"`` the types are inferred
+    # before ``dtype=str`` is applied (on pandas 2.x ``00123`` came back as
+    # ``123`` and offsets were converted to UTC), so it cannot be used here.
     try:
         return pd.read_csv(path, dtype=str, nrows=nrows, low_memory=False)
     except pd.errors.EmptyDataError as exc:
@@ -1581,7 +1577,8 @@ def _restore_types(df: pd.DataFrame, keep: set[str]) -> pd.DataFrame:
         stripped = s.str.strip()
         if not _flags(stripped.str.fullmatch(_NUM_PLAIN)).sum() == int(present.sum()):
             continue
-        if _flags(stripped.str.match(r"-?0\d")).any() or _flags(stripped.str.contains(r"\d{16,}")).any():
+        # Identifiers: a leading zero, or a whole number too long for a float to hold exactly.
+        if _flags(stripped.str.match(r"-?0\d")).any() or _flags(stripped.str.fullmatch(r"-?\d{16,}")).any():
             continue
         updates[col] = pd.to_numeric(stripped)
     return df.assign(**updates) if updates else df
@@ -2275,6 +2272,28 @@ def _normalise_generic_orders(
             numbers[col] = parsed.values.fillna(0) if col == "discount" else parsed.values
             if parsed.n_bad:
                 unparseable[original.get(col, col)] = parsed.n_bad
+    if "discount" in numbers:
+        discount = numbers["discount"]
+        n_negative = int((discount < 0).sum())
+        if n_negative and not (discount > 0).any():
+            # Some reports write discounts as negative amounts. The engine's discount rate and
+            # discounted-order test take them as positive amounts given away.
+            numbers["discount"] = discount.abs()
+            _add_warning(
+                warnings,
+                "negative_discounts",
+                f"The discount column {original.get('discount', 'discount')!r} holds no positive value and "
+                f"{n_negative:,} negative ones, so it was read as discounts written with a minus sign and its "
+                "sign was reversed.",
+            )
+        elif n_negative:
+            _add_warning(
+                warnings,
+                "mixed_sign_discounts",
+                f"The discount column {original.get('discount', 'discount')!r} holds both positive and negative "
+                f"values ({n_negative:,} negative). They were used as written; discount totals and rates net "
+                "the two against each other.",
+            )
     df = df.assign(**numbers)
     if unparseable:
         detail = ", ".join(f"{name}: {n:,}" for name, n in unparseable.items())
