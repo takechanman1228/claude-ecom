@@ -112,6 +112,9 @@ install_dependencies() {
 
     # Start fresh so a previous launcher version, a partial install, or
     # removed requirements cannot leave extra packages in the environment.
+    if [ -e "${VENV_DIR}" ] && [ ! -f "${VENV_DIR}/pyvenv.cfg" ]; then
+        die "${VENV_DIR} exists and is not a Python environment; move it away or set CLAUDE_ECOM_HOME to another directory"
+    fi
     rm -rf "${VENV_DIR}"
 
     if [ "${CLAUDE_ECOM_NO_UV:-}" != "1" ] && command -v uv >/dev/null 2>&1; then
