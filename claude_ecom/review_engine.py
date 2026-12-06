@@ -1392,7 +1392,7 @@ def _build_checks(
     # A file with one row per order holds one product per order, so it cannot
     # show an order with several products: the basket checks would read 0 and
     # fail whatever the store sells.
-    one_row_per_order = key is not None and ROW_TYPE_COLUMN not in orders and not orders["order_id"].duplicated().any()
+    one_row_per_order = key is not None and not orders["order_id"].duplicated().any()
     no_baskets = "not evaluated, the file has one row per order, so it cannot show orders with several products"
 
     # multi_item_order_rate — Multi-Item Order Rate
@@ -1456,12 +1456,20 @@ def _build_checks(
         span = complete_month_span(*data_range) if data_range else None
         n_months = span[1] - span[0] + 1 if span else 0
         staged = lifecycle["lifecycle_stage"].dropna() if len(lifecycle) else pd.Series(dtype=object)
+        nonpositive = lifecycle.attrs.get("unstaged_nonpositive_mean", 0)
+        partial = len(lifecycle) - len(staged) - nonpositive
+        notes = []
+        if nonpositive:
+            notes.append(f"{nonpositive} unstaged with nonpositive mean daily revenue and no falling trend")
+        if partial:
+            notes.append(f"{partial} sold only in partial months and are not staged")
+        note = f" ({', '.join(notes)})" if notes else ""
         if len(lifecycle) and (n_months < 2 or staged.empty):
             why = (
                 f"the data covers {n_months} complete calendar month{'s' if n_months != 1 else ''} "
                 "(at least 2 are needed)"
                 if n_months < 2
-                else "no product sold in a complete calendar month"
+                else "no product has a lifecycle stage"
             )
             checks.append(
                 CheckResult(
@@ -1469,15 +1477,13 @@ def _build_checks(
                     "product",
                     "medium",
                     "na",
-                    f"Decline-stage products: not evaluated, {why}",
+                    f"Decline-stage products: not evaluated, {why}{note}",
                     None,
                     0.3,
                 )
             )
         elif len(lifecycle):
             decline_pct = float((staged == "Decline").mean())
-            unstaged = len(lifecycle) - len(staged)
-            note = f"; {unstaged} sold only in partial months and are not staged" if unstaged else ""
             checks.append(
                 CheckResult(
                     "lifecycle_stage_distribution",
@@ -1485,7 +1491,7 @@ def _build_checks(
                     "medium",
                     "pass" if decline_pct < 0.3 else ("watch" if decline_pct < 0.5 else "fail"),
                     f"Decline-stage products: {decline_pct:.1%} (of {len(staged)} products, complete months "
-                    f"compared by revenue per day{note})",
+                    f"compared by revenue per day){note}",
                     decline_pct,
                     0.3,
                 )

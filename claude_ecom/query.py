@@ -1027,13 +1027,19 @@ def run_query(
     if not in_data:
         current = {name: None for name in METRICS}
     metrics_out = {name: _round_metric(name, current[name], decimals) for name in names}
-    if ledger and "_qty" in frame and frame["_qty"].isna().any() and {"units", "items_per_order"}.intersection(names):
+    uses_quantity = ledger and "quantity" in frame and bool({"units", "items_per_order"}.intersection(names))
+
+    def warn_missing_quantity(range_name: str, affected: PeriodRange) -> None:
         warnings.append(
             {
                 "type": "missing_quantity",
-                "message": "Units and items per order are null where a purchase row has no quantity.",
+                "message": f"Units and items per order are null in the {range_name} "
+                f"({_span(affected.start, affected.end)}) because a purchase row has no quantity.",
             }
         )
+
+    if uses_quantity and in_data and current["units"] is None:
+        warn_missing_quantity("requested range", rng)
 
     # --- comparison --------------------------------------------------------
     cmp_rng = comparison_range(resolved, compare)
@@ -1082,6 +1088,8 @@ def run_query(
             usable_cmp = cmp_rng
             previous_core = compute_period_summary(orders, cmp_rng)
             previous = _range_metrics(orders, frame, cmp_rng, core=previous_core)
+            if uses_quantity and previous["units"] is None:
+                warn_missing_quantity("comparison range", cmp_rng)
             split = customer_split_comparison(data_start, cmp_rng.start, resolved.days)
             # Use the same customer history rule for segment changes and the revenue decomposition.
             drivers = _compute_drivers(

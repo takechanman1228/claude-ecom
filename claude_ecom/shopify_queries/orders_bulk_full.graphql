@@ -5,6 +5,7 @@ query EcomOrdersBulk {
   orders(sortKey: PROCESSED_AT) {
     edges { node {
       id name createdAt processedAt updatedAt cancelledAt test currencyCode taxesIncluded sourceName
+      displayFinancialStatus
       customer { id }
       agreements { edges { node {
         id happenedAt reason

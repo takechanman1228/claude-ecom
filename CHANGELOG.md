@@ -14,6 +14,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   activity, and legacy adjustment documents still contribute to revenue only.
 - The loader reads the revenue definition, currency, time zone and warnings
   from the schema metadata supplied by the converter.
+- Shopify ledger warnings report cancelled orders, their remaining net sales,
+  and orders with voided or expired payments. The bulk queries capture
+  financial status without filtering out these orders.
+- Lifecycle checks use a falling daily revenue slope to identify decline even
+  when mean daily revenue is zero or negative. Products without a defensible
+  stage on that base are counted separately.
+- Files without `row_type` derive `is_adjustment` from negative order totals
+  and warn when they supply their own `is_adjustment` column.
+- Basket checks report `na` when there is one purchase row per order, including
+  files with `row_type`. Missing-quantity warnings name the affected query or
+  comparison range.
 
 ## [0.3.0] — 2026-12-06
 

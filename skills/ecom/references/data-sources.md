@@ -84,6 +84,9 @@ shipping, load it and say in the answer that revenue is on that basis.
 
 Shopify's own orders CSV export is recognised as it is. Run
 `scripts/ecom validate <file>` to see how the columns were mapped.
+In a sale file, a missing purchase quantity makes units and items per order
+unknown in the affected range. The query warning names the requested or
+comparison range where this occurs.
 
 ## Guardrails for connector numbers
 
@@ -136,6 +139,16 @@ tool returns.
   its own line with a `__parentId` pointing to its order, so a short script
   joins them and writes the columns above. Take field names from the API
   reference.
+- **Sales ledger to Parquet.** `ecom shopify convert` uses the bulk order
+  queries shipped with the engine to convert Shopify sales agreements. The
+  ledger counts a cancelled order on its processed date and books its
+  reversal on the cancellation date when Shopify records it then. Other
+  adjustments use their agreement dates. The Shopify orders CSV route
+  leaves cancelled orders out and reports refunds separately from revenue.
+  The ledger warning reports cancelled order counts and remaining net sales
+  for the source file, along with known voided and expired payment counts.
+  Those orders remain included. Exports without `displayFinancialStatus`
+  cannot identify voided or expired payments. [Shopify financial status](https://shopify.dev/docs/api/admin-graphql/2026-10/enums/OrderDisplayFinancialStatus)
 - **History limit.** The `read_orders` scope reaches only orders created in
   the last 60 days; older orders also need `read_all_orders`. A pull that
   stops about two months back has probably hit this. Say so, because new vs

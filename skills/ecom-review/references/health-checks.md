@@ -231,7 +231,9 @@ Notes on reading them:
   catalogue.
 - **`cross_sell_pair_lift`** considers pairs bought together in at least 1%
   of orders and in at least two orders. Lift above 2.0 means the pair is
-  bought together more than twice as often as chance would predict.
+  bought together more than twice as often as chance would predict. This
+  check and `multi_item_order_rate` are `na` when there is one purchase row
+  per order, even when post-order rows share those order IDs.
 - **`lifecycle_stage_distribution`** classifies each product from the slope
   of its revenue per day over its last three months with sales, using only
   calendar months that lie wholly inside the data range: rising more than
@@ -240,9 +242,11 @@ Notes on reading them:
   of sales are not a decline from a whole month, and revenue per day keeps a
   short February from reading as a fall. Months with no sales are not
   counted, so a product that stopped selling outright is not marked as
-  declining. Products sold only in partial months get no stage, and the
-  message says how many. The check is `na` when the data holds fewer than
-  two whole calendar months.
+  declining. When mean daily revenue is zero or negative, a falling slope
+  gives Decline. Otherwise the product gets no stage and is counted
+  separately from products sold only in partial months. The check is `na`
+  when the data holds fewer than two whole calendar months or no product
+  has a stage.
 - **`price_tier_distribution`** bins products by their average line amount
   into quartiles. It fails only when most products sit at the same price, so
   a pass says little.

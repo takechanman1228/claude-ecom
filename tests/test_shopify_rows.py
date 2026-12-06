@@ -105,7 +105,7 @@ def test_monthly_figures(converted, context, tmp_path, monthly):
 def test_metadata_and_diagnostics(converted):
     path, result = converted
     report = _json(result.output)
-    assert report["warnings"] == []
+    assert [warning["type"] for warning in report["warnings"]] == ["shopify_order_status"]
     assert report["diagnostics"] == {
         "test_orders": 1,
         "orders_without_order_agreement": 0,
@@ -116,7 +116,9 @@ def test_metadata_and_diagnostics(converted):
         "excluded_lines": {"gift_card_lines": 1, "shipping_lines": 3, "test_order_lines": 1, "tip_lines": 1},
     }
     frame = load_orders(path)
-    assert frame.attrs == json.loads(pq.read_schema(path).metadata[b"claude_ecom"])
+    metadata = json.loads(pq.read_schema(path).metadata[b"claude_ecom"])
+    del metadata["order_status_exceptions"]
+    assert frame.attrs == metadata
     assert frame.attrs["first_order_date_local"] == "2026-08-20T10:00:00"
     assert frame.attrs["source_format"] == "shopify_api"
     assert frame.attrs["timezone"] == "Asia/Tokyo"
@@ -128,6 +130,82 @@ def test_metadata_and_diagnostics(converted):
     assert set(frame.loc[frame.order_id.eq("1005"), "order_date"].dt.month) == {11, 12}
     result = _invoke("validate", path)
     assert all(value in result.output for value in ("shopify_api", "Asia/Tokyo", "JPY", "normalized sale columns"))
+
+
+@pytest.mark.parametrize("old_schema", [False, True])
+def test_cancelled_orders_warn_across_conversion_merge_and_reports(tmp_path, context, old_schema):
+    purchase_day = "2026-01-15T00:00:00Z"
+    cancellation_day = "2026-02-15T00:00:00Z"
+    refunded = order_obj(1, purchase_day, 1, cancelled=cancellation_day) | {"displayFinancialStatus": "REFUNDED"}
+    other = order_obj(2, purchase_day, 2, cancelled=cancellation_day)
+    original = agreement_obj(refunded["id"], "ORDER", purchase_day)
+    refund = agreement_obj(refunded["id"], "REFUND", cancellation_day)
+    other_original = agreement_obj(other["id"], "ORDER", purchase_day)
+    path, initial = _convert(
+        tmp_path,
+        context,
+        [
+            refunded,
+            original,
+            sale_obj(original["id"], "PRODUCT", "ORDER", 1, 100, 0),
+            refund,
+            sale_obj(refund["id"], "PRODUCT", "RETURN", -1, -100, 0),
+            other,
+            other_original,
+            sale_obj(other_original["id"], "PRODUCT", "ORDER", 1, 60, 0),
+        ],
+    )
+    initial_warning = next(w for w in _json(initial.stdout)["warnings"] if w["type"] == "shopify_order_status")
+    assert "1 retain non-zero net sales (combined net 60 JPY)" in initial_warning["message"]
+    if old_schema:
+        table = pq.read_table(path).drop(["financial_status"])
+        metadata = json.loads(table.schema.metadata[b"claude_ecom"])
+        del metadata["order_status_exceptions"]
+        metadata["load_warnings"] = []
+        pq.write_table(table.replace_schema_metadata({b"claude_ecom": json.dumps(metadata).encode()}), path)
+
+    voided = order_obj(3, purchase_day, 3) | {"displayFinancialStatus": "VOIDED"}
+    expired = order_obj(4, purchase_day, 4) | {"displayFinancialStatus": "EXPIRED"}
+    delta = []
+    for order in (voided, expired):
+        agreement = agreement_obj(order["id"], "ORDER", purchase_day)
+        delta.extend([order, agreement, sale_obj(agreement["id"], "PRODUCT", "ORDER", 1, 25, 0)])
+    path, result = _convert(tmp_path, context, delta, "--merge")
+
+    report = _json(result.output)
+    assert report["diagnostics"]["cancelled_orders"] == 2
+    assert report["diagnostics"]["cancelled_orders_with_nonzero_net"] == 1
+    warning = next(w for w in report["warnings"] if w["type"] == "shopify_order_status")
+    assert "2 cancelled order(s)" in warning["message"]
+    assert "1 retain non-zero net sales (combined net 60 JPY)" in warning["message"]
+    assert "1 voided and 1 expired order(s)" in warning["message"]
+    assert "CSV route leaves cancelled orders out" in warning["message"]
+    assert warning in json.loads(pq.read_schema(path).metadata[b"claude_ecom"])["load_warnings"]
+    assert warning["message"] in _invoke("validate", path).output
+    frame = load_orders(path)
+    assert set(frame.loc[frame.order_id.isin(["3", "4"]), "financial_status"]) == {"VOIDED", "EXPIRED"}
+    for day, expected in (("2026-01-15", (210, 4, 0)), ("2026-02-15", (-100, 0, -100))):
+        metrics = ("revenue", "orders", "adjustments")
+        query = _json(_invoke("query", path, "--start", day, "--end", day, "--metrics", ",".join(metrics)).stdout)
+        assert tuple(query["metrics"][name] for name in metrics) == expected
+        assert warning in query["warnings"]
+    _invoke("review", path, "--output", tmp_path)
+    assert warning in _json((tmp_path / "review.json").read_text())["data_quality"]
+
+    other_refund = agreement_obj(other["id"], "REFUND", cancellation_day)
+    _, updated = _convert(
+        tmp_path,
+        context,
+        [
+            other | {"displayFinancialStatus": "REFUNDED"},
+            other_original,
+            sale_obj(other_original["id"], "PRODUCT", "ORDER", 1, 60, 0),
+            other_refund,
+            sale_obj(other_refund["id"], "PRODUCT", "RETURN", -1, -60, 0),
+        ],
+        "--merge",
+    )
+    assert _json(updated.stdout)["diagnostics"]["cancelled_orders_with_nonzero_net"] == 0
 
 
 def test_all_rows_and_purchase_only_both_miss_a_metric(converted, context, tmp_path):
@@ -294,7 +372,7 @@ def test_limited_history_and_api_version(tmp_path, context):
     assert not attrs["read_all_orders"]
     assert attrs["api_version"] == "2026-07"
     assert attrs["history_floor"].startswith("2026-10-07")
-    assert {w["type"] for w in attrs["load_warnings"]} == {"history_limited"}
+    assert {w["type"] for w in attrs["load_warnings"]} == {"history_limited", "shopify_order_status"}
 
 
 def test_merge_replaces_all_rows_for_a_changed_order_and_is_idempotent(converted, context, tmp_path):
@@ -429,6 +507,118 @@ def test_legacy_documents_still_affect_only_revenue(tmp_path):
     assert result["metrics"] == {"revenue": 20, "orders": 1, "aov": 30, "adjustments": -10, "units": 1}
     assert result["breakdown"]["adjustments"] == -10
     assert [r["key"] for r in result["breakdown"]["rows"]] == ["B"]
+
+
+@pytest.mark.parametrize("flags", [[False] * 5, ["Y", "Y", "N", "N", "Y"]])
+def test_supplied_adjustment_flags_do_not_override_legacy_order_totals(tmp_path, flags):
+    rows = pd.DataFrame(
+        {
+            "order_id": ["P1", "P1", "P2", "R1", "R1"],
+            "order_date": ["2026-01-01"] * 5,
+            "customer_id": ["a@example.com"] * 5,
+            "amount": [33, -3, 40, -15, 5],
+            "quantity": [1, 0, 1, -1, 0],
+        }
+    )
+    path = tmp_path / "orders.csv"
+    rows.to_csv(path, index=False)
+    legacy = load_orders(path)
+    rows.assign(is_adjustment=flags).to_csv(path, index=False)
+    supplied = load_orders(path)
+    pd.testing.assert_frame_equal(supplied, legacy)
+    assert supplied["is_adjustment"].tolist() == [False, False, False, True, True]
+    # These are the 0.3 metrics, including both rows of the negative document.
+    metrics = run_query(supplied, metrics="orders,revenue,adjustments,units,aov")["metrics"]
+    assert metrics == {"orders": 2, "revenue": 60, "adjustments": -10, "units": 2, "aov": 35}
+    assert {w["type"] for w in supplied.attrs["load_warnings"]} - {
+        w["type"] for w in legacy.attrs["load_warnings"]
+    } == {"ignored_is_adjustment"}
+
+
+@pytest.mark.parametrize(
+    ("amounts", "expected_stage", "expected_check", "expected_value"),
+    [
+        ([100, 31, -60, -31], "Decline", "fail", 1),
+        ([31, -30], "Decline", "fail", 1),
+        ([-31, -30], None, "na", None),
+        ([-62, -30], None, "na", None),
+    ],
+)
+def test_lifecycle_nonpositive_daily_mean(tmp_path, amounts, expected_stage, expected_check, expected_value):
+    # March and April have 31 and 30 days, respectively.
+    months = pd.period_range(end="2026-04", periods=len(amounts), freq="M")
+    frame = pd.DataFrame(
+        {
+            "order_id": [f"order-{i}" for i in range(len(amounts))],
+            "order_date": [month.start_time for month in months],
+            "customer_id": "a@example.com",
+            "amount": amounts,
+            "sku": "A",
+            "row_type": ["purchase" if amount > 0 else "post_order" for amount in amounts],
+        }
+    )
+    path = tmp_path / "sales.parquet"
+    pq.write_table(pa.Table.from_pandas(frame), path)
+    frame = load_orders(path)
+    start, end = months[0].start_time.date(), months[-1].end_time.date()
+    lifecycle = product_lifecycle(frame, data_range=(start, end))
+    assert lifecycle.loc[0, "lifecycle_stage"] == expected_stage
+    review = build_review_data(frame, data_start=start, data_end=end)
+    check = next(c for c in review["health"]["checks"] if c["id"] == "lifecycle_stage_distribution")
+    assert (check["result"], check["value"]) == (expected_check, expected_value)
+    if expected_stage is None:
+        assert "1 unstaged with nonpositive mean daily revenue" in check["message"]
+
+
+@pytest.mark.parametrize("ledger", [False, True])
+def test_basket_checks_skip_one_purchase_row_per_order(tmp_path, ledger):
+    rows = [
+        ("A", "2026-01-01", 20, "one", "purchase"),
+        ("B", "2026-02-28", 30, "two", "purchase"),
+    ]
+    if ledger:
+        rows.append(("A", "2026-02-01", -5, "one", "post_order"))
+    frame = pd.DataFrame(rows, columns=["order_id", "order_date", "amount", "sku", "row_type"])
+    if not ledger:
+        frame = frame.drop(columns="row_type")
+    path = tmp_path / "orders.csv"
+    frame.assign(customer_id="a@example.com").to_csv(path, index=False)
+    report = build_review_data(load_orders(path))
+    checks = {check["id"]: check for check in report["health"]["checks"]}
+    for name in ("multi_item_order_rate", "cross_sell_pair_lift"):
+        assert (checks[name]["result"], checks[name]["value"]) == ("na", None)
+        assert "one row per order" in checks[name]["message"]
+
+
+def test_missing_quantity_warning_follows_the_affected_range(tmp_path):
+    path = tmp_path / "sales.csv"
+    path.write_text(
+        "order_id,order_date,customer_id,amount,quantity,row_type\n"
+        "A,2026-01-01,a@example.com,20,,purchase\n"
+        "B,2026-01-02,a@example.com,30,3,purchase\n"
+        "B,2026-01-02,a@example.com,-5,,post_order\n"
+    )
+    frame = load_orders(path)
+
+    def query(day, compare="none"):
+        result = run_query(frame, start=day, end=day, metrics="units,items_per_order", compare=compare)
+        return result, [w["message"] for w in result["warnings"] if w["type"] == "missing_quantity"]
+
+    current, warnings = query("2026-01-02")
+    known = {"units": 3, "items_per_order": 3}
+    unknown = {"units": None, "items_per_order": None}
+    assert current["metrics"] == known
+    assert warnings == []
+
+    current, warnings = query("2026-01-02", "prior")
+    assert current["metrics"] == known
+    assert current["comparison"]["metrics"] == unknown
+    assert len(warnings) == 1 and "comparison range (2026-01-01" in warnings[0]
+
+    current, warnings = query("2026-01-01", "prior")
+    assert current["metrics"] == unknown
+    assert not current["comparison"]["available"]
+    assert len(warnings) == 1 and "requested range (2026-01-01" in warnings[0]
 
 
 def test_explicit_row_roles_in_generic_file_keep_their_event_dates(tmp_path):

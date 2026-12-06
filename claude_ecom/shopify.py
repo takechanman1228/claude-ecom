@@ -19,6 +19,10 @@ META_KEY = b"claude_ecom"
 NET_SALES_LINES = {"PRODUCT", "ADJUSTMENT"}
 EXCLUDED_LINES = {"GIFT_CARD", "TIP", "SHIPPING", "DUTY", "FEE", "ADDITIONAL_FEE"}
 ROW_GROUP_SIZE = 32_768
+CANCELLATION_TREATMENT = (
+    "The ledger counts cancelled orders on their order dates and reversals on the dates Shopify records them "
+    "(the cancellation date when recorded then). The Shopify order CSV route leaves cancelled orders out."
+)
 
 
 class ConvertError(ValueError):
@@ -37,8 +41,9 @@ class Order:
     test: bool
     source: str | None
     customer: str | None
+    financial_status: str | None
     has_purchase: bool = False
-    cancelled_net: Decimal = Decimal(0)
+    cancelled_net: Counter | None = None
 
 
 def _utc(value: str) -> datetime:
@@ -94,6 +99,7 @@ def _index(handle, tz):
                     obj["test"],
                     obj.get("sourceName"),
                     (obj.get("customer") or {}).get("id"),
+                    obj.get("displayFinancialStatus"),
                 )
             elif parent is not None and "reason" in obj:
                 if key in agreements:
@@ -135,6 +141,7 @@ def _schema(pa):
             ("source_name", pa.string()),
             ("cancelled", pa.bool_()),
             ("sale_id", pa.string()),
+            ("financial_status", pa.string()),
         ]
     )
 
@@ -178,7 +185,9 @@ def _sale_rows(handle, orders, agreements, diagnostics, excluded):
 
         purchase = reason == "ORDER"
         if order.cancelled:
-            order.cancelled_net += amount
+            if order.cancelled_net is None:
+                order.cancelled_net = Counter()
+            order.cancelled_net[currency] += amount
         yield {
             "order_id": _legacy_id(order_gid),
             "order_name": order.name,
@@ -198,6 +207,7 @@ def _sale_rows(handle, orders, agreements, diagnostics, excluded):
             "source_name": order.source,
             "cancelled": order.cancelled,
             "sale_id": _legacy_id(obj["id"]),
+            "financial_status": order.financial_status,
         }
 
 
@@ -225,7 +235,10 @@ def _check_merge(pq, target, schema, metadata):
         keys = ("schema_version", "source_format", "store", "api_version", "timezone", "read_all_orders")
         if not metadata["store"] or any(old[key] != metadata[key] for key in keys):
             raise ConvertError("Merge requires matching shop, time zone, API version, history access and schema.")
-        if not previous.schema_arrow.equals(schema, check_metadata=False):
+        prior_schema = schema.remove(schema.get_field_index("financial_status"))
+        if not any(
+            previous.schema_arrow.equals(candidate, check_metadata=False) for candidate in (schema, prior_schema)
+        ):
             raise ConvertError("Merge requires the same sale columns and types.")
         if any(
             w["type"] in {"incomplete_download", "orphan_lines", "unclassified_sales", "unknown_lines"}
@@ -295,7 +308,8 @@ def convert(
         "revenue_basis": "net_sales",
         "revenue_definition": (
             "Shopify net sales exclude taxes, shipping, duties, fees, gift cards, tips and test orders, "
-            f"with purchases booked on the processed date and later adjustments on their agreement date in {tz.key}."
+            f"with purchases booked on the processed date and later adjustments on their agreement date in {tz.key}. "
+            f"{CANCELLATION_TREATMENT}"
         ),
         "grain": "sale",
         "read_all_orders": read_all,
@@ -319,7 +333,6 @@ def convert(
         diagnostics = {
             "test_orders": sum(o.test for o in orders.values()),
             "orders_without_order_agreement": sum(not o.test and not o.has_purchase for o in orders.values()),
-            "cancelled_orders": sum(o.cancelled and not o.test for o in orders.values()),
             "orphan_sales": 0,
             "unclassified_sales": 0,
         }
@@ -327,6 +340,7 @@ def convert(
         staged = Path(work) / "orders.parquet"
         currencies = set()
         written_orders = set()
+        order_statuses = {}
         first_purchase = None
         rows = 0
         # These column types round-trip through Parquet's native schema. An embedded Arrow schema
@@ -354,11 +368,30 @@ def convert(
                         "The base export contained orders without an ORDER agreement. Some may still be missing "
                         "from the purchase counts.",
                     )
-                replaced = pa.array([_legacy_id(gid) for gid in orders], type=pa.string())
+                replaced_ids = {_legacy_id(gid) for gid in orders}
+                status_metadata = old.get("order_status_exceptions")
+                if status_metadata is not None:
+                    order_statuses = {
+                        order_id: (cancelled, status, Counter({code: Decimal(net) for code, net in amounts.items()}))
+                        for order_id, (cancelled, status, amounts) in status_metadata.items()
+                        if order_id not in replaced_ids
+                    }
+                replaced = pa.array(list(replaced_ids), type=pa.string())
                 with previous:
                     for batch in previous.iter_batches(batch_size=ROW_GROUP_SIZE):
                         keep = pc.invert(pc.is_in(batch["order_id"], value_set=replaced))
-                        write(pa.Table.from_batches([batch.filter(keep)], schema=schema))
+                        retained = pa.Table.from_batches([batch.filter(keep)])
+                        if "financial_status" not in retained.column_names:
+                            retained = retained.append_column("financial_status", pa.nulls(len(retained), pa.string()))
+                        if status_metadata is None:
+                            # Files from before status metadata only have evidence of retained orders on sale rows.
+                            cancelled_sales = retained.select(["order_id", "amount", "currency"]).filter(
+                                retained["cancelled"]
+                            )
+                            for sale in cancelled_sales.to_pylist():
+                                _, _, net = order_statuses.setdefault(sale["order_id"], (True, None, Counter()))
+                                net[sale["currency"]] += Decimal(str(sale["amount"]))
+                        write(retained)
 
             handle.seek(0)
             pending = []
@@ -393,6 +426,40 @@ def convert(
                 warn("mixed_currency", f"Sales span multiple shop currencies ({', '.join(sorted(currencies))}).")
             else:
                 currency = next(iter(currencies), shop["currencyCode"])
+            for gid, order in orders.items():
+                if not order.test and (order.cancelled or order.financial_status in ("VOIDED", "EXPIRED")):
+                    order_statuses[_legacy_id(gid)] = (
+                        order.cancelled,
+                        order.financial_status,
+                        order.cancelled_net or Counter(),
+                    )
+            diagnostics["cancelled_orders"] = sum(cancelled for cancelled, _, _ in order_statuses.values())
+            diagnostics["cancelled_orders_with_nonzero_net"] = sum(
+                cancelled and any(net.values()) for cancelled, _, net in order_statuses.values()
+            )
+            counts = Counter(status for _, status, _ in order_statuses.values())
+            if order_statuses:
+                totals = Counter()
+                for cancelled, _, net in order_statuses.values():
+                    if cancelled:
+                        for code, amount in net.items():
+                            totals[code] += amount
+                net_text = ", ".join(f"{value.normalize():,f} {code}" for code, value in sorted(totals.items()))
+                if not net_text:
+                    net_text = f"0 {currency}" if currency != "mixed" else "0"
+                warn(
+                    "shopify_order_status",
+                    f"The source ledger has {diagnostics['cancelled_orders']:,} cancelled order(s). "
+                    f"{diagnostics['cancelled_orders_with_nonzero_net']:,} retain non-zero net sales "
+                    f"(combined net {net_text}). {CANCELLATION_TREATMENT} "
+                    f"Financial status identifies {counts['VOIDED']:,} voided and {counts['EXPIRED']:,} expired "
+                    "order(s) across the source ledger. They remain included. Without financial status, "
+                    "the ledger cannot identify orders with voided or expired payments.",
+                )
+            metadata["order_status_exceptions"] = {
+                order_id: (cancelled, status, {code: str(amount) for code, amount in net.items()})
+                for order_id, (cancelled, status, net) in order_statuses.items()
+            }
             if not read_all:
                 floor = metadata["history_floor"][:10]
                 warn(
@@ -419,7 +486,6 @@ def convert(
             staged = tagged
 
         diagnostics["excluded_lines"] = dict(sorted(excluded.items()))
-        diagnostics["cancelled_orders_with_nonzero_net"] = sum(bool(o.cancelled_net) for o in orders.values())
         os.chmod(staged, 0o600)
         os.replace(staged, target)
     return {

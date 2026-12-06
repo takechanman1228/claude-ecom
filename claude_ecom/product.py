@@ -156,9 +156,11 @@ def product_lifecycle(
     Looks at the product's last three complete months *with sales*: the
     least-squares slope of revenue per day relative to its mean decides the
     stage (> +10% per month = Growth, < -10% = Decline, otherwise Mature).
-    Products with a single complete month of sales are Launch. Products that
-    sold only in partial months have no stage (``None``). ``total_revenue``
-    and ``months_active`` count every month with sales.
+    A falling slope still indicates Decline on a nonpositive mean. Other
+    slopes on that base have no stage (``None``). Products with a
+    single complete month of positive sales are Launch. Products that sold
+    only in partial months have no stage. ``total_revenue`` and
+    ``months_active`` count every month with sales.
     """
     orders = product_revenue_rows(orders)
     key = "sku" if "sku" in orders.columns else "product_name"
@@ -189,10 +191,17 @@ def product_lifecycle(
     mean = recent.mean()
     # Least-squares slope through 2 or 3 equally spaced points is (last - first) / (k - 1).
     slope = (recent.last() - recent.first()) / (k - 1).where(k > 1)
-    rel_slope = (slope / mean.where(mean != 0)).fillna(0.0)
+    positive_mean = mean > 0
+    rel_slope = slope / mean.where(positive_mean)
+    falling = ~positive_mean & np.isfinite(slope) & (slope < 0)
+    unstaged = ~positive_mean & ~falling
 
     stage = pd.Series(
-        np.select([k < 2, rel_slope > 0.10, rel_slope < -0.10], ["Launch", "Growth", "Decline"], default="Mature"),
+        np.select(
+            [unstaged, k < 2, rel_slope > 0.10, (rel_slope < -0.10) | falling],
+            [None, "Launch", "Growth", "Decline"],
+            default="Mature",
+        ),
         index=k.index,
         dtype=object,
     )
@@ -200,6 +209,7 @@ def product_lifecycle(
     out["lifecycle_stage"] = out["lifecycle_stage"].astype(object).where(out["lifecycle_stage"].notna(), None)
     out["total_revenue"] = out["total_revenue"].astype(float)
     out["months_active"] = out["months_active"].astype(int)
+    out.attrs["unstaged_nonpositive_mean"] = int(unstaged.sum())
     return out[columns]
 
 

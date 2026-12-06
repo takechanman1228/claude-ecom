@@ -307,14 +307,19 @@ never a guess. Do not invent data that is not here.
   events, counting each order once. `undated_refund_count` and
   `undated_refund_order_sales` describe orders with refunds of unknown timing. Later cancellations still exclude the order, and refunds
   are reported without deducting them from sales.
+- Shopify sales Parquet keeps cancelled orders on their processed dates and
+  their reversals on the dates Shopify records them. The
+  `shopify_order_status` warning covers the full source ledger and reports
+  how many cancelled orders retain nonzero net sales, their net amount, and
+  known voided and expired order counts. Financial status is informational.
 
 **Adjustments**
 
 - A sale file uses `row_type`: `purchase` rows record the original
   purchase, and `post_order` rows record refunds, returns and edits on their
-  event dates. Both can share an order id. A generic file can instead
-  flag refund and cancellation documents with `is_adjustment`. The loader
-  infers this flag from negative order totals when neither column is supplied.
+  event dates. Both can share an order id. For files without `row_type`, the
+  loader derives `is_adjustment` from negative order totals. A supplied
+  `is_adjustment` column is ignored with an `ignored_is_adjustment` warning.
 - Adjustments count in revenue and are shown in `metadata.total_adjustments`,
   `summary.adjustments`, `kpi_tree.adjustments` and each month in
   `monthly_trend`. `adjustment_count` counts distinct order ids on adjustment

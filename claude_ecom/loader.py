@@ -697,6 +697,8 @@ def _read_table(path: str, nrows: int | None = None) -> pd.DataFrame:
             attrs = json.loads(encoded)
             if not isinstance(attrs, dict):
                 raise ValueError("claude_ecom Parquet metadata must be a JSON object.")
+            # The converter uses this index for merges. Analysis only needs its summary warning.
+            attrs.pop("order_status_exceptions", None)
             df.attrs = {**attrs, "_normalized_parquet": True}
         return df.head(nrows) if nrows else df
     if os.path.isfile(name) and os.path.getsize(name) == 0:
@@ -2578,7 +2580,7 @@ def _normalise_generic_orders(
                 f"Amount column '{amount_source}' may include tax and/or shipping: the file also has "
                 f"{', '.join(repr(c) for c in tax_shipping)}.{hint} Revenue is used as supplied.",
             )
-    if ROW_TYPE_COLUMN not in df and "is_adjustment" not in df:
+    if ROW_TYPE_COLUMN not in df:
         df = _mark_adjustments(df, codes, warnings, currency_hint)
     df, currency = _resolve_currency(df, warnings)
 
@@ -2617,6 +2619,9 @@ def _normalise_tagged_parquet(df: pd.DataFrame, *, declared_currency: str | None
         for warning in attrs.get("load_warnings", [])
         if not (isinstance(warning, dict) and warning.get("type") == "mixed_currency")
     ]
+    if ROW_TYPE_COLUMN not in df and {"order_id", "amount"}.issubset(df.columns):
+        codes, _ = pd.factorize(df["order_id"])
+        df = _mark_adjustments(df, codes, warnings, declared_currency or attrs.get("currency"))
     df, code = _resolve_currency(df, warnings)
     currency = code or attrs.get("currency")
     precision_currency = currency or declared_currency
@@ -2686,6 +2691,7 @@ def load_orders(
     date_format = _check_date_format(date_format)
     timezone = _check_timezone(timezone)
     df = _read_table(path, nrows=nrows)
+    supplied_adjustment = "is_adjustment" in df and ROW_TYPE_COLUMN not in df
     if df.empty:
         header = ", ".join(str(c) for c in list(df.columns)[:8])
         detail = f"only a header line ({header})" if header else "no data"
@@ -2775,6 +2781,12 @@ def load_orders(
 
     attrs = dict(df.attrs)
     warnings = list(attrs.get("load_warnings", []))
+    if supplied_adjustment:
+        _add_warning(
+            warnings,
+            "ignored_is_adjustment",
+            "The supplied is_adjustment column was ignored. The loader derives it from negative order totals.",
+        )
     if selection_warning:
         warnings.insert(0, selection_warning)
         if normalized_parquet and "first_order_date_local" in attrs:
