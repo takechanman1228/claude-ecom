@@ -1,6 +1,8 @@
 """Regressions reproduced in the third review of 0.3.0."""
 
 import json
+import re
+from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
@@ -243,6 +245,26 @@ def test_shopify_allocation_uses_largest_remainders_and_stable_ties(tmp_path):
     assert original.set_index("sku")["amount"].to_dict() == expected
     assert reversed_order.set_index("sku")["amount"].to_dict() == expected
     assert original["amount"].sum() == pytest.approx(0.06)
+
+
+def test_report_template_describes_combined_aov_effect_and_checks_groups():
+    root = Path(__file__).resolve().parents[1]
+    template = (root / "skills/ecom-review/references/report-format.md").read_text(encoding="utf-8")
+    paragraph = next(part for part in template.split("\n\n") if "A negative mix effect" in part)
+    assert "order-weighted changes in segment AOVs" in paragraph
+    assert "Check the individual segment AOVs" in paragraph
+    assert "each group spends more" not in paragraph
+
+
+def test_query_skill_limits_delta_sort_to_non_time_breakdowns():
+    root = Path(__file__).resolve().parents[1]
+    skill = (root / "skills/ecom/SKILL.md").read_text(encoding="utf-8")
+    by = next(part for part in skill.split("\n- ") if part.startswith("`--by`"))
+    assert "For non-time breakdowns,\n  `--sort delta`" in by
+    assert "Day, week and month rows stay in calendar order." in by
+    for path in (root / "skills").glob("*/SKILL.md"):
+        body = path.read_text(encoding="utf-8").split("---", 2)[-1]
+        assert not re.search(r"\$[0-9]", body)
 
 
 def test_mixed_currency_reports_unusable_subgroup_without_inventing_amount(tmp_path):

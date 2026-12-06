@@ -138,9 +138,10 @@ between new customers, returning customers and orders with no customer id
 (`aov_effect`), or a change in refunds and cancellations booked
 (`adjustment_effect`, zero when the data has none; mention it only when it is
 material). The four add up to the change exactly. A negative mix effect
-next to a positive AOV effect, for example, means each group spends more per
-order but more of the orders now come from the group that spends less, which
-is often new customers. When `mix_effect` is null the data starts too soon
+alongside a positive AOV effect means that shifts in the share of orders
+lowered revenue, while the order-weighted changes in segment AOVs lifted it
+overall. Check the individual segment AOVs before attributing a rise or fall
+to any one group. When `mix_effect` is null the data starts too soon
 before the prior window to tell new from returning customers there; the AOV
 effect then covers the whole change in order value, so describe it as such
 and do not attribute it to the customer mix. `drivers` is null when the

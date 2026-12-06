@@ -76,9 +76,9 @@ scripts/ecom query orders.csv --period 90d --metrics customers,repeat_customers,
   (`this-month`) is compared with the same number of days at the start of the
   previous one.
 - `--by` breaks the result down by `day`, `week`, `month`, `product`,
-  `category` or `customer_type` (new vs returning). With `--sort delta` the
-  rows are ranked by their change against the comparison period, which shows
-  what moved.
+  `category` or `customer_type` (new vs returning). For non-time breakdowns,
+  `--sort delta` ranks rows by the size of their revenue change when the
+  comparison is available. Day, week and month rows stay in calendar order.
 - `--metrics` chooses the figures. The default set covers revenue, orders,
   average order value and customers; repeat purchase, units and discounts
   are returned only when named (or with `--metrics all`).
@@ -119,8 +119,10 @@ compute.
   `--timezone`.
 - **Revenue definition and currency.** State both from the output's `data`
   block, for example "net sales after discounts, before tax and shipping, in
-  JPY". If the definition is "as supplied", or the currency is unknown or
-  mixed, say so instead of assuming. When the user tells you the currency or
+  JPY". State when the definition is "as supplied" or the currency is unknown.
+  For a mixed-currency file, use the error's per-currency figures to explain
+  why a currency must be selected. Use `--only-currency CODE` to analyse a
+  single currency. When the user tells you the currency or
   what the amount includes, pass it with `--currency` or
   `--revenue-definition` so the output carries it.
 - **Grain.** Line-item files have several rows per order. Orders, average

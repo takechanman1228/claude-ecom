@@ -23,7 +23,7 @@ never a guess. Do not invent data that is not here.
     "total_revenue": 1383651,            // includes revenue from orders with no customer id, and adjustments
     "total_adjustments": -12400,         // refund or cancellation documents with their own order id (0 when none)
     "adjustment_count": 31,              // how many such documents
-    "currency": "JPY",                   // ISO code | "mixed" | null (unknown — do not assume one)
+    "currency": "JPY",                   // ISO code | null (unknown — do not assume one)
     "revenue_basis": "net_sales",        // "net_sales" | "net_sales_incl_tax" | "quantity_x_price" | "declared" | "as_supplied"
     "revenue_definition": "Net sales after discounts, before tax and shipping",
     "grain": "line_item",                // "line_item" (several rows per order) | "order"
@@ -245,7 +245,7 @@ never a guess. Do not invent data that is not here.
 **Drivers**
 
 - `drivers` splits `revenue_delta` (revenue minus prior revenue) into four
-  parts that add up to it exactly, each rounded to the cent. The segments are
+  parts that add up to it exactly, each rounded to the currency's minor unit. The segments are
   new customers, returning customers and orders with no customer id, as in
   the KPI tree. The first three parts work on revenue before adjustments;
   `adjustment_effect` is the change in adjustments between the two windows
@@ -259,8 +259,8 @@ never a guess. Do not invent data that is not here.
   order value, for example from returning to new customers. A segment with
   no orders in the prior window counts at its current AOV, so its arrival is
   part of the mix.
-- `aov_effect` is the change in AOV within the segments, on the current
-  window's orders: what each segment's customers spend per order.
+- `aov_effect` combines the changes in segment AOVs, weighted by the
+  respective segment order counts in the current window.
 - `mix_effect` is `null` when `new_vs_returning_comparison.available` is
   `false`, because the prior window's split between new and returning
   customers is then judged on too little history and a shift between them
@@ -271,9 +271,15 @@ never a guess. Do not invent data that is not here.
 
 **Metadata**
 
-- `currency` is an ISO code read from the data, `"mixed"` when several
-  currencies were found, or `null` when the file does not say. Do not
-  assume a currency or a symbol when it is `null`.
+- `currency` is an ISO code read from the data or declared with `--currency`
+  when the data lacks one. Use `null` when unknown. Revenue, AOV and revenue
+  drivers are rounded to the minor unit (e.g. 0 decimals for JPY, 3 for KWD,
+  2 by default).
+- A mixed-currency file requires `--only-currency CODE` to generate a review.
+  Without a selection, the CLI reports rows, orders and amount per currency
+  and exits without writing a report. A selected review includes a
+  `currency_filtered` entry in `data_quality` with `currency`, `excluded_rows`
+  and the source rows excluded per currency in `excluded`.
 - `revenue_definition` describes what `revenue` sums. With
   `revenue_basis: "as_supplied"` the amount column was used as given and
   its tax, shipping and refund treatment is unverified — say so. The same
@@ -289,6 +295,16 @@ never a guess. Do not invent data that is not here.
 - `first_order_date` and `last_order_date` are the orders actually in the
   analysis; they differ from `data_start` and `data_end` only when a range
   was declared or `--as-of` ends the data after its last order.
+
+**Historical Shopify status**
+
+- Shopify uses the order status at export time. For a review with `--as-of`,
+  `data_quality` includes a `shopify_historical_status` entry when affected
+  orders were cancelled or refunded after the cutoff or have undated refunds.
+  `count` and `amount` report the number and order sales of confirmed later
+  events, counting each order once. `undated_refund_count` and
+  `undated_refund_order_sales` describe orders with refunds of unknown timing. Later cancellations still exclude the order, and refunds
+  are reported without deducting them from sales.
 
 **Adjustments (refunds and cancellations with their own order id)**
 
@@ -326,9 +342,10 @@ never a guess. Do not invent data that is not here.
   The two segment AOVs exclude these orders, and the engine gives no change
   for them.
 - `new_customer_orders`, `returning_customer_orders` and
-  `unknown_customer_orders` add up to `summary.orders`, unless one order has
-  lines with and without a customer id, which counts it in both. A segment with no
-  orders in the window has a `null` AOV, not zero, and `summary.aov` is
+  `unknown_customer_orders` add up to `summary.orders`. All lines use the
+  first non-missing customer ID for their order. A conflict produces an
+  `order_customer_conflict` warning. A segment with no orders in the window
+  has a `null` AOV, and `summary.aov` is
   `null` for a window with no orders.
 - `data_quality` carries a `missing_customer_id` entry whenever such rows
   exist. `repeat_customer_revenue_share` and `revenue_concentration_top10`

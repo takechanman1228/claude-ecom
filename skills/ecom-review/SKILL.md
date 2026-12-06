@@ -45,6 +45,8 @@ nothing; pass that reason on instead of working around it.
 not: `--currency`, `--revenue-definition`, `--date-format`, `--timezone`, and
 `--data-start` / `--data-end` for an export that covers days without orders.
 Use them when the user has told you the fact, not on a guess.
+For a mixed-currency export, use `--only-currency CODE` to review one currency.
+The CLI lists the rows, orders and amount for each currency when a selection is required.
 
 Find the data the way ecom does: the file the user named, then order exports
 in the working directory, then a connected store source (see

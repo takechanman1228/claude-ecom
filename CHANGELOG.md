@@ -120,6 +120,29 @@ are deliberate:
   history before the comparison window, since every customer in that window
   would look new.
 
+### Third-review fixes
+
+- Mixed-currency input requires `--only-currency CODE` in query and review.
+  The error and `validate` report the same per-currency rows, orders and
+  amounts. Filtered output lists source rows left out by currency.
+- Money uses the currency's minor unit, including three-decimal currencies
+  such as KWD and zero-decimal currencies such as JPY. Shopify line allocations
+  distribute whole minor units by largest remainder with deterministic ties.
+- Historical Shopify analyses warn about later cancellations or dated
+  refunds and identify refunds of unknown timing. They use export-time status.
+- A blank Shopify Subtotal falls back to Total less Shipping and Taxes when
+  all three are usable. Orders whose net sales cannot be derived are dropped
+  with a warning.
+- Query and review share the customer-history rule. Query leaves changes in
+  new and returning customer figures and breakdown rows null when comparison
+  history is too short. Revenue and order changes remain available.
+- Every order line uses the order's first non-missing customer ID. Orders
+  with conflicting IDs produce a warning.
+- Literal values such as `NA` and `NULL` survive in SKUs and descriptions. IDs,
+  dates and numbers interpret explicit missing-value tokens where applicable.
+- The skills describe the combined AOV effect and clarify that sorting by
+  change applies to non-time breakdowns.
+
 ### Added
 - `ecom-review` skill: writes the full business review (`REVIEW.md`). The
   `ecom` skill now answers individual questions ("how was last month?",
