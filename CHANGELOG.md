@@ -3,6 +3,18 @@
 All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+- Added `ecom shopify convert` to turn local Shopify bulk sales exports into
+  Parquet. The command checks export completeness, reports exclusions, and
+  can replace complete sets of changed orders in an existing file.
+- Added purchase and post-order row roles. Revenue includes later refunds,
+  returns and edits on their event dates. Orders, customers, AOV and units
+  describe the original purchases. Product revenue includes post-order
+  activity, and legacy adjustment documents still contribute to revenue only.
+- The loader reads the revenue definition, currency, time zone and warnings
+  from the schema metadata supplied by the converter.
+
 ## [0.3.0] — 2026-12-06
 
 Two skills (questions and full reviews), a new `ecom query` command,

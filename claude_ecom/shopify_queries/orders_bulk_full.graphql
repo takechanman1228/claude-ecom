@@ -1,0 +1,22 @@
+# Bulk query for `shopify store bulk execute` (API 2026-10).
+# Full form (first sync, periodic resync). Incremental: orders_bulk.graphql.
+# Connections: orders, agreements, sales (3 of max 5). Nesting depth 2 (max 2).
+query EcomOrdersBulk {
+  orders(sortKey: PROCESSED_AT) {
+    edges { node {
+      id name createdAt processedAt updatedAt cancelledAt test currencyCode taxesIncluded sourceName
+      customer { id }
+      agreements { edges { node {
+        id happenedAt reason
+        ... on RefundAgreement { refund { id } }
+        sales { edges { node {
+          id actionType lineType quantity
+          totalAmount { shopMoney { amount currencyCode } }
+          totalTaxAmount { shopMoney { amount currencyCode } }
+          totalDiscountAmountBeforeTaxes { shopMoney { amount currencyCode } }
+          ... on ProductSale { lineItem { id sku name vendor } }
+        } } }
+      } } }
+    } }
+  }
+}

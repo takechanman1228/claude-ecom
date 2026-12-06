@@ -1,8 +1,7 @@
 """Product analysis — ABC classification, cross-sell, lifecycle.
 
-Adjustment rows (refund or cancellation documents with their own order id,
-see :data:`claude_ecom.metrics.ADJUSTMENT_COLUMN`) are not sales of a product
-and are left out of every analysis here.
+Product revenue includes ledger adjustments with a product key.
+Purchase-based metrics use the original basket.
 """
 
 from __future__ import annotations
@@ -12,7 +11,7 @@ from datetime import date
 import numpy as np
 import pandas as pd
 
-from .metrics import drop_adjustments
+from .metrics import ROW_TYPE_COLUMN, drop_adjustments, product_revenue_rows
 from .periods import complete_month_span, data_date_range, days_in_month, month_index
 
 
@@ -21,7 +20,7 @@ def abc_analysis(orders: pd.DataFrame, metric: str = "revenue") -> pd.DataFrame:
 
     A = top 80%, B = next 15%, C = remaining 5%.
     """
-    orders = drop_adjustments(orders)
+    orders = product_revenue_rows(orders) if metric == "revenue" else drop_adjustments(orders)
     key = "sku" if "sku" in orders.columns else "product_name"
     if metric == "revenue":
         prod = orders.groupby(key)["amount"].sum().sort_values(ascending=False)
@@ -31,6 +30,8 @@ def abc_analysis(orders: pd.DataFrame, metric: str = "revenue") -> pd.DataFrame:
     prod = prod.reset_index()
     prod.columns = [key, metric]
     total = prod[metric].sum()
+    if ROW_TYPE_COLUMN in orders and (total <= 0 or (prod[metric] < 0).any()):
+        return prod.assign(cumulative_share=np.nan, abc_rank=None, revenue_share=np.nan)
     prod["cumulative_share"] = prod[metric].cumsum() / total
 
     share = prod["cumulative_share"]
@@ -159,7 +160,7 @@ def product_lifecycle(
     sold only in partial months have no stage (``None``). ``total_revenue``
     and ``months_active`` count every month with sales.
     """
-    orders = drop_adjustments(orders)
+    orders = product_revenue_rows(orders)
     key = "sku" if "sku" in orders.columns else "product_name"
     columns = [key, "total_revenue", "months_active", "lifecycle_stage"]
 
@@ -204,6 +205,7 @@ def product_lifecycle(
 
 def category_performance(orders: pd.DataFrame) -> pd.DataFrame:
     """Revenue and order stats by product category."""
+    all_rows = orders
     orders = drop_adjustments(orders)
     if "category" not in orders.columns:
         return pd.DataFrame()
@@ -213,5 +215,13 @@ def category_performance(orders: pd.DataFrame) -> pd.DataFrame:
         avg_price=("amount", "mean"),
     )
     total = agg["revenue"].sum()
+    if ROW_TYPE_COLUMN in orders:
+        revenue = product_revenue_rows(all_rows).groupby("category")["amount"].sum()
+        agg = agg.reindex(revenue.index)
+        agg["revenue"] = revenue
+        agg["orders"] = agg["orders"].fillna(0).astype(int)
+        total = revenue.sum()
     agg["revenue_share"] = agg["revenue"] / total if total else 0
+    if ROW_TYPE_COLUMN in orders and (total <= 0 or (agg["revenue"] < 0).any()):
+        agg["revenue_share"] = np.nan
     return agg.sort_values("revenue", ascending=False).reset_index()
