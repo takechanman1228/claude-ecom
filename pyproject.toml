@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "claude-ecom"
-version = "0.3.0"
+version = "0.3.1"
 description = "Ecommerce order-data analytics engine behind the ecommerce-skills agent skills: KPI queries and full business reviews from order exports"
 readme = "README.md"
 license = "MIT"
@@ -45,12 +45,14 @@ Issues = "https://github.com/takechanman1228/claude-ecom/issues"
 ecom = "claude_ecom.cli:cli"
 
 [tool.setuptools.packages.find]
+where = ["skills/ecom/engine"]
 include = ["claude_ecom*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 
 [tool.ruff]
+src = ["skills/ecom/engine"]
 target-version = "py310"
 line-length = 120
 

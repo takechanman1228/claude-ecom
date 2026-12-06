@@ -19,10 +19,9 @@ copy_fixture() {
     done
 }
 
-# prepare_engine — build the plugin's Python backend in the run's temp home,
-# so the session's first engine call is a plain run instead of an install the
-# sandbox would block. Works for both launcher locations (0.2.0: bin/ecom;
-# 0.3+: skills/ecom/scripts/ecom) by calling the launcher's own bootstrap.
+# prepare_engine — bootstrap the launcher in the run's temp home before the
+# sandbox blocks network access. Keep supporting the legacy bin/ecom launcher
+# so the same fixtures can run against older plugin versions.
 prepare_engine() {
     local launcher="" real_home py venv base
     for launcher in "${_ECOM_EVAL_ROOT}/skills/ecom/scripts/ecom" "${_ECOM_EVAL_ROOT}/bin/ecom" ""; do
@@ -45,11 +44,12 @@ prepare_engine() {
     esac
 
     export XDG_DATA_HOME="${HOME}/.local/share" UV_PYTHON="${py}"
+    export CLAUDE_ECOM_HOME="${XDG_DATA_HOME}/claude-ecom"
     "${launcher}" --bootstrap-only >&2
 
-    venv="${XDG_DATA_HOME}/claude-ecom/venv"
-    if [ ! -x "${venv}/bin/ecom" ]; then
-        echo "eval scaffold: ${launcher} --bootstrap-only did not produce ${venv}/bin/ecom" >&2
+    venv="${CLAUDE_ECOM_HOME}/venv"
+    if [ ! -x "${venv}/bin/python" ]; then
+        echo "eval scaffold: ${launcher} --bootstrap-only did not produce ${venv}/bin/python" >&2
         return 1
     fi
     base="$("${venv}/bin/python" -c 'import os, sys; print(os.path.realpath(sys.base_prefix))')"
@@ -59,5 +59,5 @@ prepare_engine() {
             return 1
             ;;
     esac
-    "${venv}/bin/ecom" --version >&2
+    "${launcher}" --version >&2
 }

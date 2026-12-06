@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# claude-ecom launcher: runs the Python engine, installing it on first use.
+# claude-ecom launcher: runs the bundled Python engine, installing libraries on first use.
 #
 # Lives inside the skill folder so the skill works wherever an agent loads
 # it from: a Claude Code plugin install, a Codex `.agents/skills` folder, or
-# a plain checkout. Nothing runs at session start; the backend is installed
-# the first time an engine command is needed, and reinstalled when the
-# version changes.
+# a plain checkout. The first engine command installs its dependencies. The
+# environment is rebuilt when the requirements file changes.
 #
 # The Python venv lives outside the skill folder (XDG data dir) because
 # plugin install directories are replaced on every update.
@@ -39,37 +38,28 @@ resolve_script_dir() {
 }
 
 SCRIPT_DIR="$(resolve_script_dir)"
+ENGINE_DIR="${SCRIPT_DIR}/../engine"
+REQUIREMENTS="${ENGINE_DIR}/requirements.txt"
 DATA_DIR="${CLAUDE_ECOM_HOME:-${XDG_DATA_HOME:-${HOME}/.local/share}/claude-ecom}"
 VENV_DIR="${DATA_DIR}/venv"
-STAMP_FILE="${VENV_DIR}/.claude-ecom-version"
+STAMP_FILE="${VENV_DIR}/.claude-ecom-requirements"
 LOCK_DIR="${DATA_DIR}/.bootstrap.lock"
 INSTALL_LOG="${DATA_DIR}/install.log"
 LOCK_WAIT_SECONDS=300
 
-# The repo / plugin root, when this skill sits inside a full checkout or a
-# plugin install (skills/ecom/scripts -> three levels up). Empty otherwise,
-# e.g. when only the skill folders were copied into .agents/skills.
-SOURCE_ROOT=""
-if [ -f "${SCRIPT_DIR}/../../../pyproject.toml" ] && [ -d "${SCRIPT_DIR}/../../../claude_ecom" ]; then
-    SOURCE_ROOT="$(cd -P "${SCRIPT_DIR}/../../.." && pwd)"
-fi
-
-wanted_version() {
-    local v=""
-    if [ -n "${SOURCE_ROOT}" ] && [ -f "${SOURCE_ROOT}/.claude-plugin/plugin.json" ]; then
-        v="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
-            "${SOURCE_ROOT}/.claude-plugin/plugin.json" | head -1)"
+requirements_hash() {
+    local checksum
+    if command -v sha256sum >/dev/null 2>&1; then
+        checksum="$(sha256sum < "${REQUIREMENTS}")" || return
+    else
+        checksum="$(shasum -a 256 < "${REQUIREMENTS}")" || return
     fi
-    if [ -z "${v}" ] && [ -f "${SCRIPT_DIR}/VERSION" ]; then
-        v="$(tr -d '[:space:]' < "${SCRIPT_DIR}/VERSION")"
-    fi
-    printf '%s' "${v}"
+    printf '%s' "${checksum%% *}"
 }
 
-# Ready = the engine entry point exists and the stamp matches the wanted
-# version. The stamp is written last, so an interrupted install is not ready.
+# The stamp is written after the dependencies install successfully.
 is_ready() {
-    [ -x "${VENV_DIR}/bin/ecom" ] && [ -f "${STAMP_FILE}" ] && [ "$(cat "${STAMP_FILE}")" = "$1" ]
+    [ -x "${VENV_DIR}/bin/python" ] && [ -f "${STAMP_FILE}" ] && [ "$(cat "${STAMP_FILE}")" = "$1" ]
 }
 
 acquire_lock() {
@@ -116,63 +106,39 @@ run_logged() {
     fi
 }
 
-install_backend() {
-    local want="$1" spec src_copy=""
-    # The parquet extra (pyarrow) is included so Parquet exports load too.
-    if [ -n "${SOURCE_ROOT}" ]; then
-        # Build from a private copy: setuptools writes build/ and *.egg-info
-        # next to the sources, which fails in a read-only plugin directory
-        # and races when two installs share one checkout.
-        # The folder name is the launcher's own, so nothing else in a
-        # user-chosen CLAUDE_ECOM_HOME is ever removed.
-        src_copy="${DATA_DIR}/.ecom-build-src"
-        rm -rf "${src_copy}"
-        mkdir -p "${src_copy}"
-        cp "${SOURCE_ROOT}/pyproject.toml" "${SOURCE_ROOT}/README.md" "${src_copy}/" ||
-            die "could not copy the engine sources from ${SOURCE_ROOT}"
-        cp -R "${SOURCE_ROOT}/claude_ecom" "${src_copy}/claude_ecom" ||
-            die "could not copy the engine sources from ${SOURCE_ROOT}"
-        [ -f "${SOURCE_ROOT}/LICENSE" ] && cp "${SOURCE_ROOT}/LICENSE" "${src_copy}/"
-        spec="${src_copy}[parquet]"
-    else
-        spec="claude-ecom[parquet]==${want}"
-    fi
-
-    # A stale stamp must not survive a failed reinstall.
-    rm -f "${STAMP_FILE}"
+install_dependencies() {
+    local want="$1"
     : > "${INSTALL_LOG}"
 
+    # Start fresh so a previous launcher version, a partial install, or
+    # removed requirements cannot leave extra packages in the environment.
+    if [ -e "${VENV_DIR}" ] && [ ! -f "${VENV_DIR}/pyvenv.cfg" ]; then
+        die "${VENV_DIR} exists and is not a Python environment; move it away or set CLAUDE_ECOM_HOME to another directory"
+    fi
+    rm -rf "${VENV_DIR}"
+
     if [ "${CLAUDE_ECOM_NO_UV:-}" != "1" ] && command -v uv >/dev/null 2>&1; then
-        log "installing backend ${want} with uv (one-time setup for this version)..."
-        if [ ! -x "${VENV_DIR}/bin/python" ]; then
-            run_logged uv venv --python "${UV_PYTHON:->=3.10}" "${VENV_DIR}" ||
-                die "could not create a Python 3.10+ environment with uv"
-        fi
-        run_logged uv pip install --python "${VENV_DIR}/bin/python" --reinstall-package claude-ecom "${spec}" ||
-            die "could not install ${spec} (needs network access on first run; see the log above)"
+        log "installing dependencies with uv..."
+        run_logged uv venv --python "${UV_PYTHON:->=3.10}" "${VENV_DIR}" ||
+            die "could not create a Python 3.10+ environment with uv"
+        run_logged uv pip install --python "${VENV_DIR}/bin/python" -r "${REQUIREMENTS}" ||
+            die "could not install dependencies (needs network access or a package cache; see the log above)"
     else
         python_ok ||
             die "Python 3.10+ is required (found: $(python3 --version 2>&1 || echo none)). Install it from https://python.org, or install uv (https://docs.astral.sh/uv/)"
-        log "installing backend ${want} with pip (one-time setup for this version, about a minute)..."
-        if [ ! -x "${VENV_DIR}/bin/python" ]; then
-            run_logged python3 -m venv "${VENV_DIR}" || die "could not create a virtual environment in ${VENV_DIR}"
-        fi
-        # Remove any previous copy first so a same-version reinstall is real.
-        "${VENV_DIR}/bin/python" -m pip uninstall --yes claude-ecom >> "${INSTALL_LOG}" 2>&1 || true
-        run_logged "${VENV_DIR}/bin/python" -m pip install --disable-pip-version-check "${spec}" ||
-            die "could not install ${spec} (needs network access on first run; see the log above)"
+        log "installing dependencies with pip..."
+        run_logged python3 -m venv "${VENV_DIR}" || die "could not create a virtual environment in ${VENV_DIR}"
+        run_logged "${VENV_DIR}/bin/python" -m pip install --disable-pip-version-check -r "${REQUIREMENTS}" ||
+            die "could not install dependencies (needs network access or a package cache; see the log above)"
     fi
 
-    [ -n "${src_copy}" ] && rm -rf "${src_copy}"
-    [ -x "${VENV_DIR}/bin/ecom" ] || die "install finished but ${VENV_DIR}/bin/ecom is missing"
     printf '%s' "${want}" > "${STAMP_FILE}"
-    log "backend ${want} ready"
+    log "dependencies ready"
 }
 
 bootstrap() {
     local force="${1:-}" want
-    want="$(wanted_version)"
-    [ -n "${want}" ] || die "cannot determine the wanted version (no plugin.json and no ${SCRIPT_DIR}/VERSION)"
+    want="$(requirements_hash)" || die "could not hash ${REQUIREMENTS}"
 
     if [ "${force}" != "force" ] && is_ready "${want}"; then
         return 0
@@ -181,7 +147,7 @@ bootstrap() {
     acquire_lock
     # Another process may have finished the install while we waited.
     if [ "${force}" = "force" ] || ! is_ready "${want}"; then
-        install_backend "${want}"
+        install_dependencies "${want}"
     fi
     release_lock
 }
@@ -198,4 +164,13 @@ case "${1:-}" in
 esac
 
 bootstrap
-exec "${VENV_DIR}/bin/ecom" "$@"
+# Isolated mode keeps modules in the caller's directory and PYTHONPATH out
+# of the import path. -B prevents bytecode writes to the plugin directory.
+exec "${VENV_DIR}/bin/python" -I -B -c '
+import sys
+
+sys.path.insert(0, sys.argv.pop(1))
+from claude_ecom.cli import cli
+
+cli(prog_name="ecom")
+' "${ENGINE_DIR}" "$@"

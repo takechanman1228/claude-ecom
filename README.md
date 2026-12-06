@@ -6,8 +6,6 @@
 
 # claude-ecom
 
-[![PyPI Downloads](https://static.pepy.tech/personalized-badge/claude-ecom?period=total&units=INTERNATIONAL_SYSTEM&left_color=BLACK&right_color=GREEN&left_text=Downloads)](https://pepy.tech/projects/claude-ecom)
-
 Ask questions about your store's order data, or turn it into a full business review — KPI decomposition, prioritized findings, and concrete next actions.
 
 <p align="center">
@@ -37,7 +35,7 @@ On older versions:
 /plugin install ecommerce-skills@ecommerce-skills
 ```
 
-Then put your orders CSV in the project and ask about it. There is no setup step: the first question installs the Python backend into a private environment (`~/.local/share/claude-ecom/`, or `CLAUDE_ECOM_HOME` if set), which takes up to a minute. Requires: Claude Code (or Codex, see below), and Python 3.10+ or [uv](https://docs.astral.sh/uv/), which is used when installed.
+Put your orders CSV in the project and ask about it. The first question that uses the bundled engine installs its Python libraries into a private environment (`~/.local/share/claude-ecom/`, or `CLAUDE_ECOM_HOME` if set). This can take up to a minute. The plugin requires Claude Code (or Codex, see below) and Python 3.10+ or [uv](https://docs.astral.sh/uv/). The launcher uses uv when available.
 
 ## Usage
 
@@ -74,10 +72,10 @@ By default: executive summary → one section per 30d / 90d / 365d window, with 
 
 ### CLI only (no agent)
 
-The compute engine works on its own and prints the numbers without the narrative:
+The compute engine works on its own and prints the numbers without the narrative. Run these commands from a checkout:
 
 ```bash
-pip install claude-ecom
+pip install .
 ecom query orders.csv --period last-month                 # one period vs the prior one, as JSON
 ecom query orders.csv --period 2026-Q3 --compare yoy --by product
 ecom review orders.csv                                    # writes review.json (30d / 90d / 365d)
@@ -101,7 +99,7 @@ ecom validate orders.csv                                  # shows how the file w
 
 ## Input
 
-Any e-commerce/retail orders CSV works, with one row per order or per line item. Parquet files (`.parquet`, `.pq`) work too: the plugin's private environment includes pyarrow, and for direct CLI use it comes with `pip install "claude-ecom[parquet]"`.
+Any e-commerce/retail orders CSV works, with one row per order or per line item. Parquet files (`.parquet`, `.pq`) work too: the plugin's private environment includes pyarrow, and you can add it to the CLI with `pip install ".[parquet]"` from a checkout.
 
 Required columns: order ID, order date, customer ID or email, revenue (after discounts, before tax/shipping).
 Optional (enables deeper analysis): quantity, SKU or product name, category, discount amount, currency. In many cases, column names don't need to match exactly.
@@ -132,11 +130,11 @@ codex plugin marketplace add takechanman1228/claude-ecom
 codex plugin add ecommerce-skills@ecommerce-skills
 ```
 
-Or copy (or symlink) `skills/ecom` and `skills/ecom-review` side by side into `~/.agents/skills/` or a repository's `.agents/skills/`. Installed that way, the launcher installs the backend from PyPI (`claude-ecom` at the skills' version). The plugin route has been tested from a local checkout, not yet from GitHub.
+Or copy (or symlink) `skills/ecom` and `skills/ecom-review` side by side into `~/.agents/skills/` or a repository's `.agents/skills/`. The two folders include the engine and launcher. The plugin route has been tested from a local checkout, not yet from GitHub.
 
 ## Upgrading
 
-- **From 0.2.x:** the plugin was renamed from `claude-ecom` to `ecommerce-skills`. Run `/plugin uninstall claude-ecom@claude-ecom`, then `/plugin marketplace remove claude-ecom`, then the install line above (the exact steps may need adjusting for your Claude Code version). Numbers on Shopify exports, comparison windows and some order-level checks differ from 0.2.0 (see [CHANGELOG](CHANGELOG.md)). The plugin no longer puts `ecom` on your PATH; use `pip install claude-ecom` for the CLI.
+- **From 0.2.x:** the plugin was renamed from `claude-ecom` to `ecommerce-skills`. Run `/plugin uninstall claude-ecom@claude-ecom`, then `/plugin marketplace remove claude-ecom`, then the install line above (the exact steps may need adjusting for your Claude Code version). Numbers on Shopify exports, comparison windows and some order-level checks differ from 0.2.0 (see [CHANGELOG](CHANGELOG.md)). The plugin no longer puts `ecom` on your PATH; run `pip install .` from a checkout to install the CLI.
 - **From 0.1.x (curl installer):** that copy in `~/.claude/skills/ecom` conflicts with the plugin. Remove it with `rm -rf ~/.claude/skills/ecom`.
 
 ## Example

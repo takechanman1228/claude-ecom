@@ -5,6 +5,7 @@ from __future__ import annotations
 import json as json_mod
 from pathlib import Path
 
+from . import __version__
 from .checks import CheckResult
 
 # Severity ordering for cluster sorting
@@ -85,23 +86,8 @@ _FINDING_CLUSTERS = [
 
 
 def _get_version() -> str:
-    """Get package version, with fallback to pyproject.toml."""
-    try:
-        from importlib.metadata import version
-
-        return version("claude-ecom")
-    except Exception:
-        try:
-            import tomllib
-        except ModuleNotFoundError:
-            import tomli as tomllib  # type: ignore[no-redef]
-        try:
-            pyproject = Path(__file__).parent.parent / "pyproject.toml"
-            with open(pyproject, "rb") as f:
-                data = tomllib.load(f)
-            return data["project"]["version"]
-        except Exception:
-            return "0.3.0"
+    """Return the version of the engine generating the report."""
+    return __version__
 
 
 def _build_clusters(check_results: list[CheckResult]) -> list[dict]:
