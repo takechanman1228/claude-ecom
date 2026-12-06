@@ -17,7 +17,7 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.10", "3.11", "3.12", "3.13"]
-        # The launcher installs the parquet extra (pyarrow), which also changes
+        # The launcher installs pyarrow, which also changes
         # how pandas stores text, so the suite runs with and without it.
         extras: ["dev", "dev,parquet"]
     steps:
@@ -43,9 +43,8 @@ jobs:
       - run: .venv-lowest/bin/python -m pytest tests/ -q --tb=short
 
   installed-package:
-    # What a user gets from PyPI: build the wheel, install it without the
-    # checkout on the path, and check real output against known figures. Catches
-    # files missing from the package and anything that only works in a checkout.
+    # Install the optional wheel outside the checkout and check output against
+    # known figures. This catches missing files and assumptions about the checkout.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -92,8 +91,8 @@ jobs:
           PY
 
   launcher:
-    # The skill-local launcher installs the backend on first use. Lint the
-    # shell scripts, then run a real install with both uv and pip, on Linux
+    # The skill-local launcher installs dependencies on first use. Lint the
+    # shell scripts, then test standalone skill copies with uv and pip on Linux
     # and on macOS (older bash, BSD tools).
     runs-on: ${{ matrix.os }}
     strategy:
@@ -110,7 +109,8 @@ jobs:
         run: brew install shellcheck
       - run: shellcheck skills/ecom/scripts/ecom skills/ecom-review/scripts/ecom evals/_lib/scaffold.sh
       - run: pip install -e ".[dev]"
-      - run: pytest tests/test_launcher.py -v --tb=short
+      - name: Bootstrap and query from standalone, read-only skill copies
+        run: pytest tests/test_launcher.py -v --tb=short
         env:
           ECOM_TEST_LAUNCHER: "1"
       - name: The review skill's wrapper reaches the engine
@@ -136,5 +136,5 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install ruff
-      - run: ruff check claude_ecom/ tests/
-      - run: ruff format --check claude_ecom/ tests/
+      - run: ruff check skills/ecom/engine/claude_ecom/ tests/
+      - run: ruff format --check skills/ecom/engine/claude_ecom/ tests/
