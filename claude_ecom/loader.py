@@ -162,6 +162,7 @@ _ZERO_DECIMAL_SYMBOLS = ("¥", "￥", "₩", "₫")
 
 # The text dtype pandas uses for strings: "str" on pandas 3, object on pandas 2.
 _TEXT_DTYPE = pd.Series(["x"]).dtype
+_MISSING_TOKENS = {"NA", "N/A", "NULL", "null", "None", "NaN", "nan", "-"}
 
 # ---------------------------------------------------------------------------
 # Column alias auto-mapping for arbitrary CSV formats
@@ -584,7 +585,7 @@ def _infer_column_type(series: pd.Series) -> str:
     if _flags(text.str.fullmatch(r"(?:19|20|21)\d{6}")).all():
         return "date"
     numbers = _parse_numbers(text)
-    if (len(text) - numbers.n_bad) / len(text) > 0.8:
+    if (len(text) - numbers.n_bad - numbers.n_missing) / len(text) > 0.8:
         return "currency"
     try:
         dates, _notes = _parse_datetimes(text)
@@ -691,7 +692,7 @@ def _read_table(path: str, nrows: int | None = None) -> pd.DataFrame:
     # before ``dtype=str`` is applied (on pandas 2.x ``00123`` came back as
     # ``123`` and offsets were converted to UTC), so it cannot be used here.
     try:
-        return pd.read_csv(path, dtype=str, nrows=nrows, low_memory=False)
+        return pd.read_csv(path, dtype=str, nrows=nrows, low_memory=False, keep_default_na=False, na_values=[""])
     except pd.errors.EmptyDataError as exc:
         raise ValueError(f"{name} has no order rows: the file has no header line.") from exc
 
@@ -808,11 +809,13 @@ def _take(uniques: pd.Series, codes: np.ndarray, index) -> pd.Series:
     return pd.Series(uniques.array.take(codes, allow_fill=True), index=index)
 
 
-def _factorized_text(series: pd.Series) -> tuple[np.ndarray, pd.Series]:
+def _factorized_text(series: pd.Series, *, missing_tokens: bool = False) -> tuple[np.ndarray, pd.Series]:
     """Like :func:`_factorized`, with values stripped and blank or whitespace-only cells counted as missing."""
     codes, u = _factorized(series)
     stripped = u.str.strip()
     blank = _flags(stripped == "")
+    if missing_tokens:
+        blank = blank | stripped.isin(_MISSING_TOKENS).to_numpy()
     new_codes, clean = pd.factorize(stripped.mask(blank) if blank.any() else stripped)
     return np.append(new_codes, -1)[codes], pd.Series(clean, dtype=u.dtype)
 
@@ -887,7 +890,7 @@ def _parse_numbers(
         return _Numbers(series.astype(float))
     if pd.api.types.is_numeric_dtype(series.dtype):
         return _Numbers(series, n_missing=int(series.isna().sum()))
-    codes, u = _factorized_text(series)
+    codes, u = _factorized_text(series, missing_tokens=True)
     n_missing = int((codes < 0).sum())
     if len(u) == 0:
         return _Numbers(pd.Series(np.nan, index=series.index, dtype=float), n_missing=n_missing)
@@ -1291,10 +1294,11 @@ def _parse_datetimes(
         return _numeric_dates(series, column), []
     if isinstance(series.dtype, pd.StringDtype) and series.dtype.storage == "pyarrow":
         text = _text(series)  # Arrow parses in bulk
+        text = text.mask(text.isin(_MISSING_TOKENS))
         codes, distinct = np.arange(len(text)), text
     else:
         # Python-object strings: parse each distinct value once (the lines of an order share a timestamp).
-        codes, distinct = _factorized_text(series)
+        codes, distinct = _factorized_text(series, missing_tokens=True)
         text = None
     if date_format is None and len(distinct):
         # Fast path: the whole column is ISO 8601 (with at most one UTC offset).
@@ -1458,9 +1462,10 @@ def _normalise_ids(
                 if not report_email_case:
                     baseline = text.where(~email, text.str.lower())
         blank = _flags(clean == "")
-        if blank.any():
-            clean = clean.mask(blank)
-        changed = ~blank & _flags(clean != baseline)
+        missing = blank if col == "sku" else blank | clean.isin(_MISSING_TOKENS).to_numpy()
+        if missing.any():
+            clean = clean.mask(missing)
+        changed = ~missing & _flags(clean != baseline)
         if changed.any():
             i = int(np.flatnonzero(changed)[0])  # codes follow first appearance: this is the first changed row
             what = "trimmed or lower-cased" if col == "customer_id" and report_email_case else "trimmed"
@@ -1468,7 +1473,7 @@ def _normalise_ids(
                 f"{label} ('{name}'): {int(weights[changed].sum()):,} values {what} "
                 f"(e.g. {text.iloc[i]!r} -> {clean.iloc[i]!r})"
             )
-            merged = int(baseline[~blank].nunique()) - int(clean.nunique())
+            merged = int(baseline[~missing].nunique()) - int(clean.nunique())
             if merged > 0:
                 part += f", merging {merged:,} ids into others"
             changes.append(part)
@@ -1607,6 +1612,21 @@ def _unify_order_dates(df: pd.DataFrame, codes: np.ndarray, warnings: list[dict]
             "order's earliest timestamp, so each order is counted once, on one day and in one period.",
         )
     return df.assign(order_date=earliest)
+
+
+def _unify_order_customers(df: pd.DataFrame, warnings: list[dict]) -> pd.DataFrame:
+    """Use the first non-missing customer ID on every line of an order."""
+    if "customer_id" not in df or not df["order_id"].duplicated().any():
+        return df
+    customers = df.groupby("order_id", sort=False)["customer_id"]
+    conflicts = int(customers.nunique().gt(1).sum())
+    if conflicts:
+        _add_warning(
+            warnings,
+            "order_customer_conflict",
+            f"{conflicts:,} orders have multiple customer IDs. Every line uses the first non-missing ID in row order.",
+        )
+    return df.assign(customer_id=customers.transform("first"))
 
 
 def _mark_adjustments(df: pd.DataFrame, codes: np.ndarray, warnings: list[dict], currency: str | None) -> pd.DataFrame:
@@ -1847,6 +1867,9 @@ def _normalise_shopify_orders(
         for col in ("financial_status", "fulfillment_status", "currency", "discount_code", "cancelled_at", "city")
         if col in df.columns
     }
+    if "cancelled_at" in texts:
+        cancelled_at = texts["cancelled_at"]
+        texts["cancelled_at"] = cancelled_at.mask(cancelled_at.isin(_MISSING_TOKENS))
     df = df.assign(**texts)
     currency_hint = _peek_currency(df)
     if copies is not None:
@@ -1859,12 +1882,12 @@ def _normalise_shopify_orders(
     df = _drop_rows_without_order_id(
         df, warnings, original["order_id"], list_value, "line items at list price", currency_hint
     )
+    df = _unify_order_customers(df, warnings)
 
     # --- fill order-level fields down to every line of the order ---------------
     order_level = [
         c
         for c in (
-            "customer_id",
             "order_date",
             "financial_status",
             "fulfillment_status",
@@ -2314,6 +2337,7 @@ def _normalise_generic_orders(
     df = _drop_rows_without_order_id(
         df, warnings, original.get("order_id", "order_id"), df["amount"], "revenue", currency_hint
     )
+    df = _unify_order_customers(df, warnings)
     no_amount = df["amount"].isna().to_numpy()
     if no_amount.any():
         n_rows, total = int(no_amount.sum()), len(df)
