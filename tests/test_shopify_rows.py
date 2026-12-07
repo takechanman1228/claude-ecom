@@ -509,8 +509,11 @@ def test_legacy_documents_still_affect_only_revenue(tmp_path):
     assert [r["key"] for r in result["breakdown"]["rows"]] == ["B"]
 
 
-@pytest.mark.parametrize("flags", [[False] * 5, ["Y", "Y", "N", "N", "Y"]])
-def test_supplied_adjustment_flags_do_not_override_legacy_order_totals(tmp_path, flags):
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [([False] * 5, [False] * 5), (["Y", "Y", "N", "N", "Y"], [True, True, False, False, True])],
+)
+def test_explicit_adjustment_flags_take_precedence_over_legacy_totals(tmp_path, flags, expected):
     rows = pd.DataFrame(
         {
             "order_id": ["P1", "P1", "P2", "R1", "R1"],
@@ -525,14 +528,8 @@ def test_supplied_adjustment_flags_do_not_override_legacy_order_totals(tmp_path,
     legacy = load_orders(path)
     rows.assign(is_adjustment=flags).to_csv(path, index=False)
     supplied = load_orders(path)
-    pd.testing.assert_frame_equal(supplied, legacy)
-    assert supplied["is_adjustment"].tolist() == [False, False, False, True, True]
-    # These are the 0.3 metrics, including both rows of the negative document.
-    metrics = run_query(supplied, metrics="orders,revenue,adjustments,units,aov")["metrics"]
-    assert metrics == {"orders": 2, "revenue": 60, "adjustments": -10, "units": 2, "aov": 35}
-    assert {w["type"] for w in supplied.attrs["load_warnings"]} - {
-        w["type"] for w in legacy.attrs["load_warnings"]
-    } == {"ignored_is_adjustment"}
+    assert legacy["is_adjustment"].tolist() == [False, False, False, True, True]
+    assert supplied["is_adjustment"].tolist() == expected
 
 
 @pytest.mark.parametrize(

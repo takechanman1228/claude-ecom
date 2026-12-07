@@ -13,7 +13,7 @@
     "unknown_customer_revenue": "Purchase revenue from orders without a customer ID.",
     "unknown_customer_orders": "Distinct purchase order IDs in the window without a customer ID.",
     "repeat_customers": "Identified customers with at least two distinct purchases inside the window.",
-    "repeat_rate": "Repeat customers divided by identified purchasing customers in the same window.",
+    "repeat_rate": "Repeat customers divided by identified purchasing customers in the same window. Withheld below half identified purchase revenue.",
     "abc_classes": "Sort SKUs by revenue and classify by the cumulative share before each SKU, using cutoffs of 80% and 95%."
   },
   "current": {
@@ -45,7 +45,7 @@
       "unknown_customer_revenue": 190,
       "unknown_customer_orders": 2,
       "repeat_customers": 0,
-      "repeat_rate": 0
+      "repeat_rate": null
     },
     "january_abc_classes": {"A": "A", "B": "B", "C": "C"},
     "january_abc_sku_revenue": {"A": 850, "B": 100, "C": 50},

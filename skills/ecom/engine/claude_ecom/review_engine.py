@@ -16,6 +16,7 @@ from .checks import (
     build_action_candidates,
     build_top_issues,
 )
+from .customers import CustomerHistory
 from .loader import _fmt_money, currency_decimals, require_single_currency, shopify_historical_status_warning
 from .metrics import (
     ADJUSTMENT_DEFINITION,
@@ -23,6 +24,7 @@ from .metrics import (
     ROW_TYPE_COLUMN,
     adjustment_mask,
     drop_adjustments,
+    identified_purchase_revenue,
     product_revenue_rows,
     validate_row_types,
 )
@@ -972,16 +974,20 @@ def _build_checks(
             )
         )
 
+    _, identification_reason = identified_purchase_revenue(
+        orders["amount"].sum(), orders.loc[orders["customer_id"].notna(), "amount"].sum()
+    )
+
     # revenue_concentration_top10 — Revenue Concentration (Top 10% Customers)
     top10 = _to_float(rev_kpis.get("top10_customer_share", 0))
-    if math.isnan(top10) or rev_kpis.get("total_revenue", 0) == 0:
+    if math.isnan(top10) or identification_reason:
         checks.append(
             CheckResult(
                 "revenue_concentration_top10",
                 "revenue",
                 "medium",
                 "na",
-                "No revenue data for concentration analysis",
+                identification_reason or "Purchase balances must be nonnegative with a positive total.",
                 None,
                 0.6,
             )
@@ -1205,14 +1211,14 @@ def _build_checks(
 
     # ===== Customer checks =====
     rpr = _to_float(cohort_kpis.get("repeat_purchase_rate", 0))
-    if math.isnan(rpr) or not cohort_kpis.get("total_customers", 1):
+    if math.isnan(rpr) or identification_reason or not cohort_kpis.get("total_customers", 1):
         checks.append(
             CheckResult(
                 "repeat_purchase_rate",
                 "customer",
                 "critical",
                 "na",
-                "Repeat purchase rate: not evaluated, no orders with a customer id",
+                identification_reason or "Repeat purchase rate requires identified purchasing customers.",
                 None,
                 0.25,
             )
@@ -1230,9 +1236,11 @@ def _build_checks(
             )
         )
 
-    # First-to-second order gap only; the gap between all consecutive orders
-    # (avg_purchase_interval_days) is a different figure and is not used here.
-    days_to_second = _to_float(cohort_kpis.get("avg_days_to_second_purchase"))
+    timing = {"reason": "Requires 730 days of coverage for acquisition and follow-up."}
+    if data_range and (data_range[1] - data_range[0]).days >= 729:
+        history = CustomerHistory.build(all_rows, *data_range, complete=False, min_customers=1)
+        timing = history.second_order()
+    days_to_second = _to_float(timing.get("median_days_among_returners"))
     if math.isnan(days_to_second):
         checks.append(
             CheckResult(
@@ -1240,7 +1248,7 @@ def _build_checks(
                 "customer",
                 "high",
                 "na",
-                "No customer has a second order; days to 2nd purchase cannot be measured",
+                timing.get("reason") or timing.get("returner_timing_reason"),
                 None,
                 60,
             )
@@ -1252,7 +1260,7 @@ def _build_checks(
                 "customer",
                 "high",
                 "pass" if days_to_second < 60 else ("watch" if days_to_second < 90 else "fail"),
-                f"Avg days from first to second order: {days_to_second:.0f} (customers with 2+ orders)",
+                f"Median days from first to second order: {days_to_second:.0f} (later-day returners within 365 days)",
                 days_to_second,
                 60,
             )

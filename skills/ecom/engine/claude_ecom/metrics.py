@@ -21,8 +21,8 @@ ADJUSTMENT_COLUMN = "is_adjustment"
 ROW_TYPE_COLUMN = "row_type"
 
 ADJUSTMENT_DEFINITION = (
-    "Rows of order ids whose amounts sum to a negative total: refund or cancellation documents with their own "
-    "id. They are included in revenue, so new + returning + no-customer-id revenue + adjustments = revenue. "
+    "Rows flagged is_adjustment, or inferred from negative order totals when the flag is absent. "
+    "They are included in revenue, so new + returning + no-customer-id revenue + adjustments = revenue. "
     "They are not orders: orders, customers, new/returning, repeat purchase, purchase intervals, units and "
     "product analyses leave them out, and AOV is revenue before adjustments divided by orders."
 )
@@ -71,6 +71,32 @@ def product_revenue_rows(orders: pd.DataFrame) -> pd.DataFrame:
     return orders if ROW_TYPE_COLUMN in orders else drop_adjustments(orders)
 
 
+def first_purchase_orders(purchases: pd.DataFrame, *, day_column: str) -> pd.DataFrame:
+    """Select one purchase per identified customer, using textual order IDs to break calendar-day ties."""
+    candidates = purchases.loc[purchases["customer_id"].notna()].copy()
+    candidates["_order_key"] = candidates["order_id"].astype(str)
+    return candidates.sort_values([day_column, "_order_key"]).drop_duplicates("customer_id").drop(columns="_order_key")
+
+
+def identified_purchase_revenue(total: float, identified: float) -> tuple[float | None, str | None]:
+    """Coverage gate shared by purchasing-customer analyses."""
+    if total <= 0:
+        return None, "Customer identification cannot be assessed without positive purchase revenue."
+    share = float(identified / total)
+    if not 0 <= share <= 1:
+        return None, "Negative purchase balances prevent a valid identified revenue share."
+    if share < 0.5:
+        return share, "Less than half of purchase revenue is linked to a customer ID."
+    return share, None
+
+
+def top_decile(balances: pd.Series) -> tuple[int, float | None]:
+    """Top tenth of identified purchase revenue, rounding the group size up."""
+    count = (len(balances) + 9) // 10
+    total = balances.sum()
+    return count, float(balances.nlargest(count).sum() / total) if total > 0 and balances.ge(0).all() else None
+
+
 def compute_revenue_kpis(orders: pd.DataFrame) -> dict:
     """Compute revenue-related KPIs from an orders DataFrame.
 
@@ -117,8 +143,14 @@ def compute_revenue_kpis(orders: pd.DataFrame) -> dict:
     attributed_revenue = sales.loc[known, "amount"].sum()
     unattributed_share = (order_revenue - attributed_revenue) / order_revenue if order_revenue > 0 else float("nan")
     order_day = sales["order_date"].dt.normalize()
-    first_day = order_day.groupby(sales["customer_id"]).transform("min")
-    is_new = order_day == first_day
+    first = first_purchase_orders(
+        sales[["customer_id", "order_id"]]
+        .assign(day=order_day)
+        .groupby(["customer_id", "order_id"], as_index=False, sort=False)["day"]
+        .min(),
+        day_column="day",
+    )
+    is_new = sales["order_id"].eq(sales["customer_id"].map(first.set_index("customer_id")["order_id"]))
     repeat_revenue = sales.loc[known & ~is_new, "amount"].sum()
     repeat_revenue_share = repeat_revenue / attributed_revenue if attributed_revenue > 0 else float("nan")
 
@@ -129,9 +161,10 @@ def compute_revenue_kpis(orders: pd.DataFrame) -> dict:
         avg_discount_rate = (sales["discount"].sum() / gross.sum()) if gross.sum() else 0
 
     # Revenue concentration (top 10% customers)
-    cust_rev = sales.groupby("customer_id")["amount"].sum().sort_values(ascending=False)
-    top10_pct = int(max(1, len(cust_rev) * 0.1))
-    top10_share = cust_rev.iloc[:top10_pct].sum() / attributed_revenue if attributed_revenue > 0 else float("nan")
+    cust_rev = sales.groupby("customer_id")["amount"].sum()
+    _, top10_share = top_decile(cust_rev)
+    if top10_share is None:
+        top10_share = float("nan")
 
     # Daily CV of order revenue (a refund dated on a day is not sales volatility)
     daily = sales.groupby(order_day)["amount"].sum()
@@ -262,7 +295,10 @@ def compute_cohort_kpis(orders: pd.DataFrame) -> dict:
 
     # Repeat purchase rate: customers who ordered at least twice
     order_counts = orders.groupby("customer_id")["order_id"].nunique()
-    repeat_purchase_rate = (order_counts >= 2).mean() if len(order_counts) else float("nan")
+    _, coverage_reason = identified_purchase_revenue(
+        orders["amount"].sum(), orders.loc[orders["customer_id"].notna(), "amount"].sum()
+    )
+    repeat_purchase_rate = (order_counts >= 2).mean() if len(order_counts) and not coverage_reason else float("nan")
 
     # Average purchase interval: for each customer with 2+ orders, the mean gap
     # (calendar days) between consecutive orders; then the mean over those customers.

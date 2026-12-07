@@ -27,7 +27,14 @@ from .loader import (
     require_single_currency,
     shopify_historical_status_warning,
 )
-from .metrics import POST_ORDER_DEFINITION, ROW_TYPE_COLUMN, adjustment_mask, validate_row_types
+from .metrics import (
+    POST_ORDER_DEFINITION,
+    ROW_TYPE_COLUMN,
+    adjustment_mask,
+    first_purchase_orders,
+    identified_purchase_revenue,
+    validate_row_types,
+)
 from .periods import (
     DataRangeError,
     PeriodRange,
@@ -53,8 +60,8 @@ METRICS: dict[str, tuple[str, str | None, str]] = {
     "adjustments": (
         "money",
         None,
-        "Sum of adjustment rows in the range: refund or cancellation documents with their own order id (order ids "
-        "whose amounts sum to a negative total). Part of revenue, but not orders: no order, customer, unit or "
+        "Sum of adjustment rows in the range. Includes explicit flags or, without them, refunds and cancellations "
+        "inferred from negative order totals. Part of revenue, but not orders: no order, customer, unit or "
         "product figure counts them. new + returning + unknown customer revenue + adjustments = revenue.",
     ),
     "orders": (
@@ -80,6 +87,18 @@ METRICS: dict[str, tuple[str, str | None, str]] = {
     ),
     "new_customer_revenue": ("money", None, "Revenue in the range from new customers (all their orders in the range)."),
     "returning_customer_revenue": ("money", None, "Revenue in the range from returning customers."),
+    "first_order_revenue": (
+        "money",
+        None,
+        "Purchase revenue from each identified customer's first observed order, when it falls "
+        "in the range. Ties on the first day use the textual order ID.",
+    ),
+    "later_order_revenue": (
+        "money",
+        None,
+        "Purchase revenue from identified customers' orders other than their first observed order.",
+    ),
+    "identified_revenue_share": ("ratio", None, "Purchase revenue with a customer ID divided by all purchase revenue."),
     "unknown_customer_revenue": (
         "money",
         None,
@@ -111,7 +130,7 @@ METRICS: dict[str, tuple[str, str | None, str]] = {
         "ratio",
         None,
         "Repeat customers / customers: the share of customers ordering in the range who placed two or more "
-        "distinct orders inside it. Grows with range length, so compare only ranges of equal length.",
+        "distinct orders inside it. Withheld below 50% identified purchase revenue. Compare only equal-length ranges.",
     ),
     "units": ("number", "quantity", "Sum of the quantity column over the orders in the range (adjustments left out)."),
     "items_per_order": ("number", "quantity", "Units / orders."),
@@ -492,7 +511,18 @@ def _range_metrics(orders: pd.DataFrame, frame: pd.DataFrame, rng: PeriodRange, 
     else:
         repeat = 0
     out["repeat_customers"] = repeat
-    out["repeat_rate"] = _ratio(repeat, customers)
+    identified = out["new_customer_revenue"] + out["returning_customer_revenue"]
+    share, reason = identified_purchase_revenue(float(sales["amount"].sum()), identified)
+    out["identified_revenue_share"] = share
+    out["_customer_rate_reason"] = reason or (
+        "No identified customers purchased in this range." if not customers else None
+    )
+    out["repeat_rate"] = _ratio(repeat, customers) if not reason else None
+    if "_is_first_order" in sales:
+        out["first_order_revenue"] = float(sales.loc[sales["_is_first_order"], "amount"].sum())
+        out["later_order_revenue"] = float(
+            sales.loc[sales["customer_id"].notna() & ~sales["_is_first_order"], "amount"].sum()
+        )
 
     if "quantity" in frame.columns:
         units = None if ROW_TYPE_COLUMN in part and part["_qty"].isna().any() else float(part["_qty"].sum())
@@ -956,6 +986,14 @@ def run_query(
     if "discount" in frame.columns:
         frame["_disc"] = pd.to_numeric(frame["discount"], errors="coerce").where(~adj, 0.0)
 
+    if {"first_order_revenue", "later_order_revenue"}.intersection(names):
+        purchases = frame.loc[~adj, ["customer_id", "order_id", "_day"]]
+        first = first_purchase_orders(
+            purchases.groupby(["customer_id", "order_id"], sort=False, as_index=False)["_day"].min(),
+            day_column="_day",
+        ).set_index("customer_id")["order_id"]
+        frame["_is_first_order"] = frame["order_id"].eq(frame["customer_id"].map(first)).fillna(False)
+
     # From here on data_start / data_end are the resolved range (declared, or first/last order, cut at --as-of).
     data_start, data_end = drange.bounds
     anchor = drange.as_of or reference_date or data_end
@@ -1026,6 +1064,17 @@ def run_query(
                     "message": f"{name} needs a {required} column, which this file does not have.",
                 }
             )
+
+    def warn_customer_rate(values, label):
+        reason = values["_customer_rate_reason"]
+        if reason and (
+            "repeat_rate" in names
+            or ("identified_revenue_share" in names and values["identified_revenue_share"] is None)
+        ):
+            warnings.append({"type": "customer_identification", "message": f"{label}: {reason}"})
+
+    if in_data:
+        warn_customer_rate(current, "Requested range")
     if not in_data:
         current = {name: None for name in METRICS}
     metrics_out = {name: _round_metric(name, current[name], decimals) for name in names}
@@ -1047,7 +1096,11 @@ def run_query(
     cmp_rng = comparison_range(resolved, compare)
     usable_cmp: PeriodRange | None = None
     split = None
-    split_metrics = {name for name in names if name.startswith(("new_", "returning_"))}
+    split_metrics = {
+        name
+        for name in names
+        if name.startswith(("new_", "returning_")) or name in {"first_order_revenue", "later_order_revenue"}
+    }
     if compare == "none":
         comparison = {"type": "none", "available": False, "reason": "No comparison requested."}
     elif cmp_rng is None:
@@ -1090,6 +1143,7 @@ def run_query(
             usable_cmp = cmp_rng
             previous_core = compute_period_summary(orders, cmp_rng)
             previous = _range_metrics(orders, frame, cmp_rng, core=previous_core)
+            warn_customer_rate(previous, "Comparison range")
             if uses_quantity and previous["units"] is None:
                 warn_missing_quantity("comparison range", cmp_rng)
             split = customer_split_comparison(data_start, cmp_rng.start, resolved.days)

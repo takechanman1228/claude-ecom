@@ -108,32 +108,24 @@ def test_legacy_partial_refund_keeps_its_date(tmp_path):
     assert result["metrics"]["adjustments"] == expected["february_adjustments"]
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="The query exposes a customer-level split only.")
 def test_first_order_revenue_has_its_own_metric(orders):
     expected = {name: value for name, value in PREFERRED["first_order_split"].items() if name != "definition"}
     result = run_query(orders, period="2025-01", metrics="all", compare="none")
     assert {name: result["metrics"].get(name) for name in expected} == expected
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="Repeat rate is reported even with low identified revenue."
-)
 def test_low_identification_withholds_repeat_rate(orders):
     result = run_query(orders, period="2025-02", metrics="repeat_rate", compare="none")
     assert result["metrics"]["repeat_rate"] == PREFERRED["low_identity_coverage"]["february_repeat_rate"]
     assert any("customer" in warning["message"].lower() for warning in result["warnings"])
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="Second-order timing includes buyers with short follow-up."
-)
 def test_second_purchase_timing_requires_mature_buyers(checks):
     expected = PREFERRED["mature_second_purchase"]
     actual = checks["days_to_second_purchase"]
     assert (actual["result"], actual["value"]) == (expected["result"], expected["value"])
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="The top customer decile rounds down instead of up.")
 def test_customer_concentration_rounds_the_decile_up(checks):
     assert checks["revenue_concentration_top10"]["value"] == pytest.approx(
         PREFERRED["customer_concentration"]["top_customer_revenue_share"]

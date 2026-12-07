@@ -89,3 +89,17 @@ def test_full_review_scales(big_orders):
     assert set(review["periods"]) == {"30d", "90d", "365d"}
     assert len(review["health"]["checks"]) == 15  # The fixture has no cost data.
     assert seconds < REVIEW_BOUND, f"build_review_data took {seconds:.1f}s on {N_LINES:,} rows (bound {REVIEW_BOUND}s)"
+
+
+@pytest.mark.parametrize("analysis", ["overview", "cohorts", "ltv", "tiers", "retention", "second-order", "lapsed"])
+def test_customer_analyses_scale(big_orders, analysis):
+    from claude_ecom.customer_report import customer_report
+
+    started = time.perf_counter()
+    data, _ = customer_report(
+        big_orders, analysis, complete_history=True, data_start="2024-01-01", data_end="2025-12-31"
+    )
+    elapsed = time.perf_counter() - started
+    assert data["analysis"] == analysis
+    assert data["customers"]["usable"]
+    assert elapsed < FUNCTION_BOUND, f"{analysis} took {elapsed:.1f}s on {N_LINES:,} rows"

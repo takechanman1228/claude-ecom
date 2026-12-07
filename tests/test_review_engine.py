@@ -867,7 +867,9 @@ class TestDaysToSecondPurchaseCheck:
                 "amount": 10.0,
             }
         )
-        check = {c["id"]: c for c in build_review_data(df)["health"]["checks"]}["days_to_second_purchase"]
+        check = {c["id"]: c for c in build_review_data(df, data_end="2026-12-31")["health"]["checks"]}[
+            "days_to_second_purchase"
+        ]
         assert check["value"] == 10.0
         assert check["result"] == "pass"
         assert "first to second order" in check["message"]
