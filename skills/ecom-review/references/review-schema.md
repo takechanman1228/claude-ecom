@@ -140,13 +140,13 @@ never a guess. Do not invent data that is not here.
   "health": {
     "checks": [
       {
-        "id": "monthly_revenue_trend",   // internal only, never expose
-        "category": "revenue",
-        "severity": "high",
-        "result": "watch",              // pass | watch | fail | na
-        "message": "MoM revenue growth: -3.8% (average revenue per day, 2025-12 vs 2025-11)",
-        "value": -0.038,                // null when result is na; a word for discount_depth_trend
-        "threshold": 0.0                // "stable" for discount_depth_trend
+        "id": "multi_item_order_rate",  // internal only, never expose
+        "category": "product",
+        "severity": "medium",
+        "result": "fail",               // pass | watch | fail | na
+        "message": "Multi-item order rate: 0.0%",
+        "value": 0.0,                // null when result is na; a word for discount_depth_trend
+        "threshold": 0.25               // "stable" for discount_depth_trend
       }
       // ... more checks
     ],
@@ -394,21 +394,13 @@ never a guess. Do not invent data that is not here.
   observed amount when available, then check ID. A check with a directly
   observed currency amount includes `measured_amount` and
   `amount_definition` in both lists. Other checks omit both fields.
-- Month-over-month checks (`monthly_revenue_trend`, `aov_trend`,
-  `order_count_trend`) compare the latest calendar month with the month
-  before it. Revenue and order count are compared as averages per day of
-  each month, so months of different length compare fairly, and the
-  messages say so ("average revenue per day, 2025-12 vs 2025-11"); AOV is
-  compared as it is. The latest month is skipped, and the two months before
-  it are compared instead, when the data range ends before the month does;
-  the messages then end with "(partial month excluded)" and `data_quality`
-  carries a `partial_period` entry. Both compared months must lie wholly
-  inside the data range and be next to each other on the calendar. When
-  they are not, all three are `na` and their messages give the same reason,
-  for example "not evaluated, 2025-01 is only partly covered by the data" or
-  "undefined (no orders in base month 2025-02)". Each of the three is also
-  `na` on its own when its base month's value is zero ("undefined (zero base
-  month 2025-02)").
+- `monthly_performance_trend` compares adjacent full calendar months and
+  excludes the latest month if partial. Its `components` contain
+  `revenue_per_day`, `orders_per_day`, and `aov`, each with a ratio change
+  (`value`), `threshold`, `result`, and `message`. A zero base or incomplete
+  comparison yields a null change with the reason in its message. The
+  overall result is the worst available component result, or `na` when all
+  are unavailable.
 - `result: "na"` means the check could not be evaluated; it is not a pass.
 - `health.clusters` lists the finding clusters that are active: those with
   two or more checks on watch or fail. Each gives the `checks` involved

@@ -148,7 +148,7 @@ Orders CSV → Python engine → ecom query (JSON)  → agent → answer in the 
                            → ecom review (review.json) → agent → REVIEW.md
 ```
 
-Python computes every KPI and runs the health checks. The agent decides what to compute, reads the structured output and writes the explanation; it uses measured figures and states why a figure is unavailable. Top issues list failures before watches, then sort by observed amount and check ID.
+Python computes every KPI and runs up to 16 health checks. The agent decides what to compute, reads the structured output and writes the explanation; it uses measured figures and states why a figure is unavailable. Top issues list failures before watches, then sort by observed amount and check ID.
 
 A change against an earlier period is reported only when that period is inside the data: every day for periods under 100 days, and all but one day per hundred for longer ones (three days for a 365-day window). Otherwise the change is left out and the output says why, instead of turning missing days into a growth rate. Files cover their first through last order dates by default. Use `--data-start` and `--data-end` when a file also covers days with zero orders. With `--store`, query periods use the store's local calendar and report any days missing from the cache.
 

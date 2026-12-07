@@ -31,7 +31,6 @@ and what would confirm it. Definitions and thresholds for every check are in
 | `discount_depth_trend` | Discounts are getting deeper over time |
 | `avg_discount_rate_trend` | The overall discount level is high |
 | `free_shipping_threshold_effectiveness` | The orders just under a sensible free-shipping level are already close to it, so a threshold there would add little |
-| `monthly_revenue_trend` | Revenue is falling in spite of the discounting |
 
 Hypothesis: growth is being bought with discounts, and customers are learning
 to wait for them. The strongest evidence is discount breadth or depth rising
@@ -48,11 +47,9 @@ discounts with thresholds or bundles.
 | Check | A non-pass result suggests |
 |---|---|
 | `top20_revenue_concentration` | Revenue rests on very few products, or on no clear winners |
-| `converting_sku_rate` | Some products net to zero or negative sales |
 | `multi_item_order_rate` | Customers rarely buy more than one product at a time (needs line items) |
 | `cross_sell_pair_lift` | No strong product pairings exist (needs line items) |
 | `lifecycle_stage_distribution` | A large share of products is in decline |
-| `price_tier_distribution` | Products sit in a narrow price range |
 | `category_margin_variance` | A category loses money (needs cost data) |
 
 Hypothesis: the catalogue does not match demand. Decide whether the problem
@@ -70,9 +67,6 @@ show lift, and set clear good, better and best price steps.
 | `repeat_purchase_rate` | Few customers buy a second time |
 | `days_to_second_purchase` | Repeat orders come slowly |
 | `repeat_customer_revenue_share` | Revenue depends on first orders |
-| `champions_loyal_share` | The group of recent, frequent buyers is small |
-| `at_risk_segment_share` | Many once-frequent buyers have gone quiet |
-| `lost_segment_share` | Many customers bought little and long ago |
 | `large_order_dependency` | Revenue includes a very large one-off order |
 
 Hypothesis: the store wins first orders and does not convert them into
@@ -96,7 +90,6 @@ the second and third order.
 |---|---|
 | `revenue_concentration_top10` | A small group of customers brings most of the revenue |
 | `top20_revenue_concentration` | A small group of products brings most of the revenue |
-| `order_count_trend` | Order volume is falling |
 
 Hypothesis: revenue depends on a narrow base, and falling volume would show
 that the base is already eroding. Quantify the exposure: what share of
@@ -107,14 +100,12 @@ base so that no small group decides the month.
 
 ## Checks that stand alone
 
-`daily_revenue_volatility` and `aov_trend` belong to no cluster. Volatility
 can reflect a single event, and an AOV change is usually explained by the
 driver decomposition of the window. Report them on their own when they matter.
 
 ## When clusters overlap
 
 Some checks sit in two clusters: `top20_revenue_concentration` in assortment
-and in concentration, and `monthly_revenue_trend` in discounting while it
 also describes the overall trajectory. Count a check as evidence wherever it
 helps, and write about it once, under the cluster closest to a cause the
 store can act on.

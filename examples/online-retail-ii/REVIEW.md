@@ -92,7 +92,7 @@ Revenue $9.37M (YoY: -1.7%)
 
 **What is:** 59% of SKUs are in decline stage.
 
-**Why it matters:** Despite a 92.2% converting SKU rate (most products still sell), the majority are declining in velocity. The top 20% of SKUs drive 83% of revenue — if these hero products shift into decline, the revenue impact would be immediate and concentrated with limited replacement depth.
+**Why it matters:** The majority of products are declining in velocity. The top 20% of SKUs drive 83% of revenue — if these hero products shift into decline, the revenue impact would be immediate and concentrated with limited replacement depth.
 
 **What to do:** Audit the top 50 SKUs by revenue, identify which are entering decline, and accelerate the new product pipeline to fill gaps before hero products lose momentum.
 

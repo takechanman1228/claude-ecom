@@ -88,13 +88,14 @@ class TestMonthOverMonthSeesEmptyMonths:
         frame.to_csv(path, index=False)
         checks = _checks(tmp_path, path)
 
-        revenue = checks["monthly_revenue_trend"]
+        monthly = checks["monthly_performance_trend"]
+        revenue = monthly["components"]["revenue_per_day"]
         assert revenue["result"] == "fail"
         assert revenue["value"] == -1.0
         assert "no orders in 2026-02" in revenue["message"]
         assert "2026-01 vs 2025-12" not in revenue["message"]
-        assert checks["order_count_trend"]["result"] == "fail"
-        assert checks["aov_trend"]["result"] == "na"
+        assert monthly["components"]["orders_per_day"]["result"] == "fail"
+        assert monthly["components"]["aov"]["result"] == "na"
 
     def test_declared_end_after_empty_months(self, tmp_path):
         frame = _daily_orders("2025-10-01", "2026-03-15")
@@ -102,7 +103,8 @@ class TestMonthOverMonthSeesEmptyMonths:
         frame.to_csv(path, index=False)
         checks = _checks(tmp_path, path, "--data-end", "2026-05-31")
 
-        revenue = checks["monthly_revenue_trend"]
+        monthly = checks["monthly_performance_trend"]
+        revenue = monthly["components"]["revenue_per_day"]
         assert revenue["result"] == "na"
         assert "2026-04" in revenue["message"] and "2026-05" in revenue["message"]
         assert "2026-03 vs 2026-02" not in revenue["message"]
@@ -111,7 +113,7 @@ class TestMonthOverMonthSeesEmptyMonths:
         frame = _daily_orders("2025-10-01", "2026-03-15")
         path = str(tmp_path / "plain.csv")
         frame.to_csv(path, index=False)
-        revenue = _checks(tmp_path, path)["monthly_revenue_trend"]
+        revenue = _checks(tmp_path, path)["monthly_performance_trend"]["components"]["revenue_per_day"]
         assert "2026-02 vs 2026-01" in revenue["message"]
         assert abs(revenue["value"]) < 1e-9
 

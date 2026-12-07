@@ -1,6 +1,6 @@
 """Focused queries over order data: one date range, a few metrics, one breakdown.
 
-``ecom review`` builds the whole business review (three trailing windows, ~30
+``ecom review`` builds the whole business review (three trailing windows, up to 16
 health checks). ``ecom query`` answers one question: any date range, the
 metrics asked for, an optional breakdown, and an optional comparison that is
 only reported when the comparison window is actually inside the data.

@@ -643,7 +643,14 @@ class TestPricingVectorised:
         df = pd.DataFrame({"sku": ["a", "b", "c", "d"], "amount": [70.0, 15.0, 10.0, 5.0]})
         got = abc_analysis(df).set_index("sku")["abc_rank"].to_dict()
         # cumulative shares: 0.70, 0.85, 0.95, 1.00
-        assert got == {"a": "A", "b": "B", "c": "B", "d": "C"}
+        assert got == {"a": "A", "b": "A", "c": "B", "d": "C"}
+
+    @pytest.mark.parametrize("largest", [80.0, 85.0])
+    def test_abc_includes_product_that_reaches_or_crosses_80_percent(self, largest):
+        from claude_ecom.product import abc_analysis
+
+        df = pd.DataFrame({"sku": ["a", "b", "c"], "amount": [largest, 95 - largest, 5.0]})
+        assert abc_analysis(df).set_index("sku")["abc_rank"].to_dict() == {"a": "A", "b": "B", "c": "C"}
 
 
 def _daily_discount_orders(months_and_rates, year=2025):

@@ -113,8 +113,8 @@ claude plugin eval . --scaffold --allow-tools Bash Write Edit   # Evals (paid); 
 - Version lives in four places that must agree (tested): `pyproject.toml`,
   `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`,
   `skills/ecom/engine/claude_ecom/__init__.py`
-- Check IDs are semantic snake_case keys (e.g., `monthly_revenue_trend`, `repeat_purchase_rate`, `multi_item_order_rate`)
-- 3 categories: Revenue, Customer, Product
+- Check IDs are semantic snake_case keys (e.g., `monthly_performance_trend`, `repeat_purchase_rate`, `multi_item_order_rate`)
+- Up to 16 checks across Revenue, Customer, and Product
 - Each check returns pass / watch / fail, or na when it cannot be judged (no numeric scores)
 - Order-level figures (orders, AOV, repeat, intervals) are computed per order, never per row
 - A change is reported only when the comparison window is inside the data

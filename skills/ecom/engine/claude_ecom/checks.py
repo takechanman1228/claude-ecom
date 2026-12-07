@@ -18,6 +18,7 @@ class CheckResult:
     threshold: float | str | None = None
     measured_amount: float | None = None
     amount_definition: str = ""
+    components: dict[str, dict] | None = None
 
     def measured_figure(self, decimals: int) -> dict:
         if self.measured_amount is None:
@@ -62,9 +63,7 @@ _SEVERITY_TIMELINE = {
 
 # Action suggestion templates keyed by check_id
 _ACTION_TEMPLATES: dict[str, str] = {
-    "monthly_revenue_trend": "Audit acquisition channels for spend or efficiency changes",
-    "aov_trend": "Analyze category mix shift and review promotional calendar",
-    "order_count_trend": "Review traffic sources and conversion funnel for volume drops",
+    "monthly_performance_trend": "Audit acquisition channels for spend or efficiency changes",
     "repeat_customer_revenue_share": "Launch tiered loyalty program and post-purchase email automation",
     "revenue_concentration_top10": "Diversify customer acquisition channels to reduce concentration",
     "avg_discount_rate_trend": "Cap discount depth and shift to value-added incentives",
@@ -75,16 +74,11 @@ _ACTION_TEMPLATES: dict[str, str] = {
     "category_margin_variance": "Review pricing for negative-margin categories",
     "free_shipping_threshold_effectiveness": "Adjust free-shipping threshold to 1.2x median AOV",
     "repeat_purchase_rate": "Deploy post-purchase engagement sequence to improve repeat purchase conversion",
-    "champions_loyal_share": "Build VIP program for top customers to grow Champions segment",
-    "at_risk_segment_share": "Launch win-back campaigns for At-Risk customer segment",
-    "lost_segment_share": "Implement automated reactivation flows for Lost customers",
     "days_to_second_purchase": "Shorten second-purchase window with replenishment reminders",
     "top20_revenue_concentration": "Create discovery merchandising for mid-tier products",
-    "converting_sku_rate": "Conduct SKU rationalization for non-converting products",
     "multi_item_order_rate": "Introduce product bundles to increase multi-item orders",
     "cross_sell_pair_lift": "Build cross-sell recommendations from high-lift product pairs",
     "lifecycle_stage_distribution": "Accelerate new product launches to replace declining SKUs",
-    "price_tier_distribution": "Expand price tier coverage with entry-level or premium options",
 }
 
 

@@ -10,7 +10,7 @@ from claude_ecom.checks import (
 class TestBuildTopIssues:
     def test_excludes_pass(self):
         checks = [
-            CheckResult("monthly_revenue_trend", "revenue", "high", "pass"),
+            CheckResult("monthly_performance_trend", "revenue", "high", "pass"),
             CheckResult("repeat_customer_revenue_share", "revenue", "critical", "fail", "test", 0.1, 0.3),
         ]
         issues = build_top_issues(checks)

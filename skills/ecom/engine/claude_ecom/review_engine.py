@@ -830,18 +830,10 @@ def _month_days(month) -> int | None:
     return (bounds[1] - bounds[0]).days + 1 if bounds else None
 
 
-def _mom_checks(rev_kpis: dict, orders: pd.DataFrame, data_range: tuple[date, date] | None = None) -> list[CheckResult]:
-    """The three month-over-month checks, on one month pair and with one wording.
-
-    Revenue and order count are compared as averages per day over each
-    month's calendar days, so a 28-day February is not a 10% fall from a
-    31-day January; AOV is a per-order figure and is compared as it is.
-
-    Each check is present in every case: evaluated, or ``na`` with the same
-    reason for all three (no comparable pair of months), or ``na`` because its
-    own base value is zero. Every message ends with "(partial month
-    excluded)" when the latest month was skipped.
-    """
+def _monthly_performance_check(
+    rev_kpis: dict, orders: pd.DataFrame, data_range: tuple[date, date] | None = None
+) -> CheckResult:
+    """Compare revenue per day, orders per day and AOV for the same month pair."""
     pair = _mom_pair(rev_kpis, orders, data_range)
     suffix = " (partial month excluded)" if pair["excluded_latest"] else ""
     cur_i, base_i = pair["current"], pair["base"]
@@ -854,11 +846,11 @@ def _mom_checks(rev_kpis: dict, orders: pd.DataFrame, data_range: tuple[date, da
     def driver_grade(v: float) -> str:
         return "pass" if v > -0.05 else ("watch" if v > -0.1 else "fail")
 
-    out = []
-    for check_id, series_key, label, threshold, grade, per_day in (
-        ("monthly_revenue_trend", "monthly_revenue", "MoM revenue growth", 0.0, revenue_grade, "revenue"),
-        ("aov_trend", "monthly_aov", "AOV MoM change", -0.05, driver_grade, None),
-        ("order_count_trend", "monthly_orders", "MoM order count change", -0.05, driver_grade, "orders"),
+    components = {}
+    for metric, series_key, label, threshold, grade, per_day in (
+        ("revenue_per_day", "monthly_revenue", "MoM revenue growth", 0.0, revenue_grade, "revenue"),
+        ("aov", "monthly_aov", "AOV MoM change", -0.05, driver_grade, None),
+        ("orders_per_day", "monthly_orders", "MoM order count change", -0.05, driver_grade, "orders"),
     ):
         vals = list(rev_kpis.get(series_key, {}).values())
         change, reason, basis = float("nan"), pair["reason"], ""
@@ -880,7 +872,7 @@ def _mom_checks(rev_kpis: dict, orders: pd.DataFrame, data_range: tuple[date, da
                         if base_val == 0
                         else "not evaluated, the monthly value is not a usable number"
                     )
-            elif check_id == "monthly_revenue_trend":
+            elif metric == "revenue_per_day":
                 change = _to_float(rev_kpis.get("mom_growth_latest"))  # KPI dict without a monthly series
                 reason = "not evaluated, fewer than two complete months"
             else:
@@ -895,69 +887,24 @@ def _mom_checks(rev_kpis: dict, orders: pd.DataFrame, data_range: tuple[date, da
                 basis = f" (no orders in {zero_current}, vs {months[base_i]})"
             else:
                 reason = f"undefined (zero base month {months[base_i]})"
-        if math.isnan(change):
-            out.append(CheckResult(check_id, "revenue", "high", "na", f"{label}: {reason}{suffix}", None, threshold))
-        else:
-            message = f"{label}: {change:.1%}{basis}{suffix}"
-            out.append(CheckResult(check_id, "revenue", "high", grade(change), message, change, threshold))
-    return out
+        unavailable = math.isnan(change)
+        components[metric] = {
+            "value": None if unavailable else change,
+            "threshold": threshold,
+            "result": "na" if unavailable else grade(change),
+            "message": f"{label}: {reason if unavailable else f'{change:.1%}{basis}'}{suffix}",
+        }
 
-
-_SEGMENT_CHECKS = (
-    # check id, severity, threshold, label, segments counted
-    ("champions_loyal_share", "medium", 0.2, "Champions + Loyal segment share", ("Champions", "Loyal")),
-    ("at_risk_segment_share", "high", 0.25, "At-Risk segment share", ("At Risk",)),
-    ("lost_segment_share", "medium", 0.3, "Lost segment share", ("Lost",)),
-)
-
-
-def _segment_grade(check_id: str, share: float) -> str:
-    if check_id == "champions_loyal_share":
-        return "pass" if share >= 0.2 else ("watch" if share >= 0.1 else "fail")
-    if check_id == "at_risk_segment_share":
-        return "pass" if share < 0.25 else ("watch" if share < 0.35 else "fail")
-    return "pass" if share < 0.3 else ("watch" if share < 0.45 else "fail")
-
-
-def _segment_checks(orders: pd.DataFrame, data_range: tuple[date, date] | None) -> list[CheckResult]:
-    """The three RFM segment-share checks (see :func:`claude_ecom.cohort.rfm_segmentation`).
-
-    Recency is scored in bands of the store's typical purchase interval, so
-    the checks are ``na`` when too few customers ordered on two different
-    days to measure that interval. Each message states the rule in days.
-    """
-    from .cohort import MIN_INTERVAL_CUSTOMERS, RECENCY_BANDS, rfm_segmentation
-
-    if not orders["customer_id"].notna().any():
-        return []
-    rfm = rfm_segmentation(orders, as_of=data_range[1] if data_range else None)
-    info = rfm.attrs
-    if info.get("interval_basis") != "data":
-        n = int(info.get("interval_customers", 0))
-        reason = (
-            f"not evaluated, only {n} customer{'s' if n != 1 else ''} ordered on two or more different days, too few "
-            f"to measure the store's typical purchase interval (at least {MIN_INTERVAL_CUSTOMERS} are needed)"
-        )
-        return [
-            CheckResult(cid, "customer", severity, "na", f"{label}: {reason}", None, threshold)
-            for cid, severity, threshold, label, _ in _SEGMENT_CHECKS
-        ]
-
-    interval = float(info["typical_interval_days"])
-    # R 1-2 from 1.5 intervals on; recency is whole days, so "under 234.6 days" is "under 235 days".
-    quiet = math.ceil(RECENCY_BANDS[2] * interval - 1e-9)
-    rule = {
-        "champions_loyal_share": f"3 or more orders, last order less than {quiet} days ago",
-        "at_risk_segment_share": f"3 or more orders, no order for {quiet} days or more",
-        "lost_segment_share": f"1 or 2 orders, no order for {quiet} days or more",
-    }
-    seg_dist = rfm["segment"].value_counts(normalize=True)
-    out = []
-    for cid, severity, threshold, label, segments in _SEGMENT_CHECKS:
-        share = float(sum(seg_dist.get(s, 0.0) for s in segments))
-        message = f"{label}: {share:.1%} ({rule[cid]}; typical purchase interval {interval:.0f} days)"
-        out.append(CheckResult(cid, "customer", severity, _segment_grade(cid, share), message, share, threshold))
-    return out
+    grades = {component["result"] for component in components.values()}
+    result = next(grade for grade in ("fail", "watch", "pass", "na") if grade in grades)
+    return CheckResult(
+        "monthly_performance_trend",
+        "revenue",
+        "high",
+        result,
+        " | ".join(component["message"] for component in components.values()),
+        components=components,
+    )
 
 
 def _build_checks(
@@ -987,7 +934,7 @@ def _build_checks(
     # data fully covers; a month cut short by the start or end of the data
     # is never used as either side of the comparison. A change from a zero
     # base is undefined: reported as "na", never as 0%.
-    checks.extend(_mom_checks(rev_kpis, all_rows, data_range))
+    checks.append(_monthly_performance_check(rev_kpis, all_rows, data_range))
 
     # repeat_customer_revenue_share — Repeat Customer Revenue Share
     repeat_share = _to_float(rev_kpis.get("repeat_revenue_share", 0))
@@ -1311,9 +1258,6 @@ def _build_checks(
             )
         )
 
-    # C08/C09/C10 — RFM Segment Distribution
-    checks.extend(_segment_checks(orders, data_range))
-
     # ===== Product checks =====
     key = "sku" if "sku" in orders.columns else "product_name" if "product_name" in orders.columns else None
 
@@ -1347,37 +1291,6 @@ def _build_checks(
                     f"Top 20% SKU revenue concentration: {top20_share:.1%}{small}",
                     top20_share,
                     0.8,
-                )
-            )
-
-    # converting_sku_rate — Converting SKU Rate
-    if key:
-        total_active = orders[key].nunique()
-        selling = orders.groupby(key)["amount"].sum()
-        converting = (selling > 0).sum()
-        convert_rate = converting / total_active if total_active else 0
-        if total_active == 0:
-            checks.append(
-                CheckResult(
-                    "converting_sku_rate",
-                    "product",
-                    "high",
-                    "na",
-                    "No SKU/product data available for conversion analysis",
-                    None,
-                    0.7,
-                )
-            )
-        else:
-            checks.append(
-                CheckResult(
-                    "converting_sku_rate",
-                    "product",
-                    "high",
-                    "pass" if convert_rate >= 0.7 else ("watch" if convert_rate >= 0.5 else "fail"),
-                    f"Converting SKU rate: {convert_rate:.1%} ({converting}/{total_active})",
-                    convert_rate,
-                    0.7,
                 )
             )
 
@@ -1486,38 +1399,6 @@ def _build_checks(
                     f"compared by revenue per day){note}",
                     decline_pct,
                     0.3,
-                )
-            )
-
-    # price_tier_distribution — Price Tier Distribution
-    if key:
-        prices = orders.groupby(key)["amount"].mean()
-        if len(prices) == 0:
-            checks.append(
-                CheckResult(
-                    "price_tier_distribution",
-                    "product",
-                    "medium",
-                    "na",
-                    "No price data available for tier analysis",
-                    None,
-                    3,
-                )
-            )
-        else:
-            try:
-                n_tiers = len(pd.qcut(prices, q=min(4, len(prices)), duplicates="drop").cat.categories)
-            except (ValueError, TypeError):
-                n_tiers = 1
-            checks.append(
-                CheckResult(
-                    "price_tier_distribution",
-                    "product",
-                    "medium",
-                    "pass" if n_tiers >= 3 else ("watch" if n_tiers >= 2 else "fail"),
-                    f"Distinct price tiers: {n_tiers}",
-                    n_tiers,
-                    3,
                 )
             )
 
@@ -1808,14 +1689,17 @@ def build_review_data(
                     "severity": c.severity,
                     "result": c.result,
                     "message": c.message,
-                    "value": c.current_value,
-                    "threshold": c.threshold,
+                    **(
+                        {"components": c.components}
+                        if c.components is not None
+                        else {"value": c.current_value, "threshold": c.threshold}
+                    ),
                     **c.measured_figure(decimals),
                 }
                 for c in checks
             ],
             "top_issues": top_issues,
-            # Themes with two or more watch/fail checks (see finding-clusters.md).
+            # Themes with two or more watch/fail checks (see the review schema).
             "clusters": _build_clusters(checks),
         },
         "action_candidates": action_candidates,

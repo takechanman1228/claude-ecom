@@ -5,6 +5,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [0.4.1] — 2026-12-06
 
+- Combined monthly revenue, order volume, and AOV into one monthly
+  performance check with three component results. Removed converting SKU
+  rate, price tier distribution, and the three RFM segment share checks.
+  Their cutoffs did not establish whether a store was healthy.
+- ABC classification includes the product that crosses 80% of cumulative
+  revenue in class A and the product that crosses 95% in class B.
 - Removed estimated annual impact from reviews. The estimates applied fixed
   percentages of revenue to severity or assumed discount recovery without
   measuring it. Review JSON `version` is now `0.4.1`. Top issues list fail

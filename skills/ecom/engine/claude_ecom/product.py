@@ -18,7 +18,8 @@ from .periods import complete_month_span, data_date_range, days_in_month, month_
 def abc_analysis(orders: pd.DataFrame, metric: str = "revenue") -> pd.DataFrame:
     """Classify products into A/B/C tiers by cumulative revenue share.
 
-    A = top 80%, B = next 15%, C = remaining 5%.
+    Classify by the cumulative share before each product. The product
+    that reaches or crosses a cutoff belongs to the tier it completes.
     """
     orders = product_revenue_rows(orders) if metric == "revenue" else drop_adjustments(orders)
     key = "sku" if "sku" in orders.columns else "product_name"
@@ -34,8 +35,8 @@ def abc_analysis(orders: pd.DataFrame, metric: str = "revenue") -> pd.DataFrame:
         return prod.assign(cumulative_share=np.nan, abc_rank=None, revenue_share=np.nan)
     prod["cumulative_share"] = prod[metric].cumsum() / total
 
-    share = prod["cumulative_share"]
-    prod["abc_rank"] = np.select([share <= 0.80, share <= 0.95], ["A", "B"], default="C")
+    share = prod["cumulative_share"].shift(fill_value=0)
+    prod["abc_rank"] = np.select([share < 0.80, share < 0.95], ["A", "B"], default="C")
     prod["revenue_share"] = prod[metric] / total
     return prod
 

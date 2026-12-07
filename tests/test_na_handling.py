@@ -78,7 +78,7 @@ class TestNAChecks:
         from claude_ecom.review_engine import _build_checks
 
         checks = _build_checks(rev_kpis, cohort_kpis, orders)
-        r01 = next(c for c in checks if c.check_id == "monthly_revenue_trend")
+        r01 = next(c for c in checks if c.check_id == "monthly_performance_trend")
         assert r01.result == "na"
 
     def test_no_discount_r08_is_na(self):
@@ -118,7 +118,7 @@ class TestNumpyNaNRegression:
         cohort_kpis = compute_cohort_kpis(orders)
 
         checks = _build_checks(rev_kpis, cohort_kpis, orders)
-        r01 = next(c for c in checks if c.check_id == "monthly_revenue_trend")
+        r01 = next(c for c in checks if c.check_id == "monthly_performance_trend")
         assert r01.result == "na", f"Expected 'na' but got '{r01.result}'"
 
 
