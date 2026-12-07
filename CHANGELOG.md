@@ -3,6 +3,24 @@
 All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.1] — 2026-12-06
+
+- Combined monthly revenue, order volume, and AOV into one monthly
+  performance check with three component results. Removed converting SKU
+  rate, price tier distribution, and the three RFM segment share checks.
+  Their cutoffs did not establish whether a store was healthy.
+- Added a synthetic order-line contract that pins the principal metrics
+  and records pending definition changes as strict expected failures.
+- Replaced generic benchmarks, calendars and action recipes with shorter
+  references to engine definitions and the report format.
+- ABC classification includes the product that crosses 80% of cumulative
+  revenue in class A and the product that crosses 95% in class B.
+- Removed estimated annual impact from reviews. The estimates applied fixed
+  percentages of revenue to severity or assumed discount recovery without
+  measuring it. Review JSON `version` is now `0.4.1`. Top issues list fail
+  before watch, then by severity, then the largest directly observed amounts where available,
+  then check ID. Revenue driver contributions remain available.
+
 ## [0.4.0] — 2026-12-06
 
 - Added `ecom shopify connect`, `sync`, `status`, `check`, and `forget`.

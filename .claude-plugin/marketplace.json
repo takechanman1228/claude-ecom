@@ -9,7 +9,7 @@
       "name": "ecommerce-skills",
       "source": ".",
       "description": "Answer store questions and write business reviews from ecommerce order data",
-      "version": "0.4.0"
+      "version": "0.4.1"
     }
   ]
 }

@@ -55,7 +55,6 @@ class TestClusterActivation:
         checks = [
             _make_check("repeat_customer_revenue_share", "revenue", "critical", "fail"),
             _make_check("repeat_purchase_rate", "customer", "critical", "fail"),
-            _make_check("at_risk_segment_share", "customer", "high", "watch"),
         ]
         clusters = _build_clusters(checks)
         names = [c["name"] for c in clusters]
@@ -72,7 +71,7 @@ class TestClusterActivation:
 
     def test_assortment_activates(self):
         checks = [
-            _make_check("converting_sku_rate", "product", "high", "fail"),
+            _make_check("lifecycle_stage_distribution", "product", "high", "fail"),
             _make_check("multi_item_order_rate", "product", "medium", "fail"),
         ]
         clusters = _build_clusters(checks)
@@ -85,7 +84,7 @@ class TestClusterContent:
 
     def test_cluster_has_name(self):
         checks = [
-            _make_check("converting_sku_rate", "product", "high", "fail"),
+            _make_check("lifecycle_stage_distribution", "product", "high", "fail"),
             _make_check("multi_item_order_rate", "product", "medium", "fail"),
         ]
         clusters = _build_clusters(checks)
@@ -93,7 +92,7 @@ class TestClusterContent:
 
     def test_cluster_has_count(self):
         checks = [
-            _make_check("converting_sku_rate", "product", "high", "fail"),
+            _make_check("lifecycle_stage_distribution", "product", "high", "fail"),
             _make_check("multi_item_order_rate", "product", "medium", "fail"),
         ]
         clusters = _build_clusters(checks)
@@ -101,7 +100,7 @@ class TestClusterContent:
 
     def test_cluster_has_hypothesis(self):
         checks = [
-            _make_check("converting_sku_rate", "product", "high", "fail"),
+            _make_check("lifecycle_stage_distribution", "product", "high", "fail"),
             _make_check("multi_item_order_rate", "product", "medium", "fail"),
         ]
         clusters = _build_clusters(checks)
@@ -109,7 +108,7 @@ class TestClusterContent:
 
     def test_cluster_has_approach(self):
         checks = [
-            _make_check("converting_sku_rate", "product", "high", "fail"),
+            _make_check("lifecycle_stage_distribution", "product", "high", "fail"),
             _make_check("multi_item_order_rate", "product", "medium", "fail"),
         ]
         clusters = _build_clusters(checks)
@@ -117,7 +116,7 @@ class TestClusterContent:
 
     def test_cluster_has_related_issues(self):
         checks = [
-            _make_check("converting_sku_rate", "product", "high", "fail"),
+            _make_check("lifecycle_stage_distribution", "product", "high", "fail"),
             _make_check("multi_item_order_rate", "product", "medium", "fail"),
         ]
         clusters = _build_clusters(checks)
@@ -132,7 +131,7 @@ class TestClusterWorstCheck:
         checks = [
             _make_check("repeat_customer_revenue_share", "revenue", "critical", "fail"),
             _make_check("repeat_purchase_rate", "customer", "critical", "watch"),
-            _make_check("champions_loyal_share", "customer", "medium", "fail"),
+            _make_check("days_to_second_purchase", "customer", "medium", "fail"),
         ]
         clusters = _build_clusters(checks)
         customer_cluster = [c for c in clusters if c["name"] == "Customer & LTV Engine Weakness"]
@@ -162,7 +161,7 @@ class TestMultipleClusters:
             _make_check("avg_discount_rate_trend", "revenue", "high", "fail"),
             _make_check("discounted_order_ratio", "revenue", "high", "fail"),
             # Assortment
-            _make_check("converting_sku_rate", "product", "high", "fail"),
+            _make_check("lifecycle_stage_distribution", "product", "high", "fail"),
             _make_check("multi_item_order_rate", "product", "medium", "fail"),
         ]
         clusters = _build_clusters(checks)

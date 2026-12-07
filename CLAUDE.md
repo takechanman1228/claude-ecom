@@ -35,7 +35,7 @@ skills/               # Agent Skills standard; frontmatter: name, description,
                       #   license, compatibility, allowed-tools only
   ecom/               # Questions about a store, answered inline
     SKILL.md
-    references/       # benchmarks.md, data-sources.md
+    references/       # data-sources.md
     scripts/ecom      # Launcher: installs dependencies, then runs the bundled engine
     engine/
       requirements.txt  # Launcher dependencies, including pyarrow
@@ -51,12 +51,12 @@ skills/               # Agent Skills standard; frontmatter: name, description,
         periods.py          # Trailing windows, window coverage (complete-window rule)
         review_engine.py    # Period-based review builder (30d/90d/365d) + checks
         report.py           # review.json writer (strict JSON, no NaN/Infinity)
-        checks.py           # Check result type, impact estimation, top issues, actions
+        checks.py           # Check results, ranking, and action candidates
         metrics.py cohort.py product.py pricing.py   # KPI building blocks
     agents/openai.yaml  # Codex UI metadata
   ecom-review/        # Full business review -> REVIEW.md
     SKILL.md
-    references/       # review-schema, report-format, narratives, checks, ...
+    references/       # review-schema, report-format, health-checks
     scripts/ecom      # Forwards to ../../ecom/scripts/ecom
     agents/openai.yaml
 .agents/skills/       # Symlinks to skills/* so Codex sees them in this repo
@@ -113,8 +113,8 @@ claude plugin eval . --scaffold --allow-tools Bash Write Edit   # Evals (paid); 
 - Version lives in four places that must agree (tested): `pyproject.toml`,
   `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`,
   `skills/ecom/engine/claude_ecom/__init__.py`
-- Check IDs are semantic snake_case keys (e.g., `monthly_revenue_trend`, `repeat_purchase_rate`, `multi_item_order_rate`)
-- 3 categories: Revenue, Customer, Product
+- Check IDs are semantic snake_case keys (e.g., `monthly_performance_trend`, `repeat_purchase_rate`, `multi_item_order_rate`)
+- Up to 16 checks across Revenue, Customer, and Product
 - Each check returns pass / watch / fail, or na when it cannot be judged (no numeric scores)
 - Order-level figures (orders, AOV, repeat, intervals) are computed per order, never per row
 - A change is reported only when the comparison window is inside the data
@@ -126,6 +126,6 @@ claude plugin eval . --scaffold --allow-tools Bash Write Edit   # Evals (paid); 
   customers, units or products
 - Currency and revenue definition come from the data (or the caller); never assume them
 - Python handles computation; the agent handles interpretation
-- Reference files (`skills/*/references/*.md`) are the knowledge base for interpretation
+- Reference files (`skills/*/references/*.md`) document engine definitions, data sources and report format
 - Reports output to current directory by default (--output flag)
 - Never present raw numbers without business context; state data gaps next to the conclusion they affect

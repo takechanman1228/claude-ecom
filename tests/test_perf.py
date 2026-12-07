@@ -87,5 +87,5 @@ def test_full_review_scales(big_orders):
 
     review, seconds = _timed(build_review_data, big_orders)
     assert set(review["periods"]) == {"30d", "90d", "365d"}
-    assert len(review["health"]["checks"]) > 20
+    assert len(review["health"]["checks"]) == 15  # The fixture has no cost data.
     assert seconds < REVIEW_BOUND, f"build_review_data took {seconds:.1f}s on {N_LINES:,} rows (bound {REVIEW_BOUND}s)"

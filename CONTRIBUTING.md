@@ -35,22 +35,14 @@ CheckResult(
 
 **Severity guidelines:**
 
-Severity orders `health.top_issues` and sets the action timeline. When a
-check has no specific impact formula, it also sets the fallback revenue
-impact estimate (a `watch` counts half).
-
-| Severity | When to use | Fallback impact (share of annual revenue) |
-|----------|-------------|-----------|
-| Critical | Direct revenue loss, data integrity | 3% |
-| High | Significant missed opportunity | 1.5% |
-| Medium | Improvement opportunity | 0.5% |
-| Low | Nice-to-have optimization | 0.1% |
+Severity sets the suggested action timeline. Top issues use the check
+result, a directly observed amount when available, and the check ID.
 
 **Steps:**
 
 1. Add the computation in the appropriate module (`skills/ecom/engine/claude_ecom/metrics.py`, `cohort.py`, `product.py`, `pricing.py`). On line-item files, compute order-level figures per order, not per row.
 2. Add the check to `_build_checks()` in `skills/ecom/engine/claude_ecom/review_engine.py`
-3. Document it in `skills/ecom-review/references/health-checks.md` (and in `recommended-actions.md` / `finding-clusters.md` if it needs an action or belongs to a theme)
+3. Document it in `skills/ecom-review/references/health-checks.md`
 4. Add a test in `tests/`
 5. Run `pytest tests/ -v` to verify
 

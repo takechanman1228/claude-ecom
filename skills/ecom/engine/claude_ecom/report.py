@@ -21,7 +21,6 @@ _FINDING_CLUSTERS = [
             "discounted_order_ratio",
             "discount_depth_trend",
             "free_shipping_threshold_effectiveness",
-            "monthly_revenue_trend",
         },
         "hypothesis": (
             "{n} discount/pricing checks flagged, indicating the store "
@@ -34,11 +33,9 @@ _FINDING_CLUSTERS = [
         "name": "Assortment & Merchandising Misfit",
         "checks": {
             "top20_revenue_concentration",
-            "converting_sku_rate",
             "multi_item_order_rate",
             "cross_sell_pair_lift",
             "lifecycle_stage_distribution",
-            "price_tier_distribution",
             "category_margin_variance",
         },
         "hypothesis": (
@@ -55,9 +52,6 @@ _FINDING_CLUSTERS = [
         "name": "Customer & LTV Engine Weakness",
         "checks": {
             "repeat_purchase_rate",
-            "champions_loyal_share",
-            "at_risk_segment_share",
-            "lost_segment_share",
             "days_to_second_purchase",
             "repeat_customer_revenue_share",
             "large_order_dependency",
@@ -74,7 +68,7 @@ _FINDING_CLUSTERS = [
     },
     {
         "name": "Revenue Concentration Risk",
-        "checks": {"order_count_trend", "revenue_concentration_top10", "top20_revenue_concentration"},
+        "checks": {"revenue_concentration_top10", "top20_revenue_concentration"},
         "hypothesis": (
             "{n} concentration-related checks show risk — revenue depends on "
             "a narrow set of customers or SKUs. "

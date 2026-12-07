@@ -84,7 +84,7 @@ Revenue $9.37M (YoY: -1.7%)
 
 **What is:** New customer count dropped 57.8% YoY, with new customer revenue share falling to 15.5%.
 
-**Why it matters:** Despite an exceptionally strong retention engine (75.4% repeat rate, 5-day median time to second purchase, 45.9% Champions+Loyal segment share), the business cannot sustain indefinitely on existing customers alone. The +345% returning customer growth reflects the cumulative base of prior acquisitions, not new inflow. Without replenishment, the returning customer pool will plateau and eventually contract.
+**Why it matters:** Despite an exceptionally strong retention engine (75.4% repeat rate, 5-day median time to second purchase), the business cannot sustain indefinitely on existing customers alone. The +345% returning customer growth reflects the cumulative base of prior acquisitions, not new inflow. Without replenishment, the returning customer pool will plateau and eventually contract.
 
 **What to do:** Diagnose which acquisition channels deteriorated and reallocate budget to rebuild new customer volume toward at least 25% revenue share.
 
@@ -92,7 +92,7 @@ Revenue $9.37M (YoY: -1.7%)
 
 **What is:** 59% of SKUs are in decline stage.
 
-**Why it matters:** Despite a 92.2% converting SKU rate (most products still sell), the majority are declining in velocity. The top 20% of SKUs drive 83% of revenue — if these hero products shift into decline, the revenue impact would be immediate and concentrated with limited replacement depth.
+**Why it matters:** The majority of products are declining in velocity. The top 20% of SKUs drive 83% of revenue — if these hero products shift into decline, the revenue impact would be immediate and concentrated with limited replacement depth.
 
 **What to do:** Audit the top 50 SKUs by revenue, identify which are entering decline, and accelerate the new product pipeline to fill gaps before hero products lose momentum.
 
@@ -118,7 +118,7 @@ Revenue $9.37M (YoY: -1.7%)
 **This Month**
 
 2. **Set free-shipping threshold at $200 to capture AOV lift**
-   Why: Health check identified 5.7% AOV lift potential, worth an estimated $289K annually
+   Why: Orders just below the proposed threshold sit a small gap away from it
    When: By end of March
    Success metric: AOV increases 3%+ within 60 days of implementation
 

@@ -441,7 +441,7 @@ class TestPartialMonth:
         from claude_ecom.review_engine import _build_checks
 
         checks = _build_checks(rev_kpis, cohort_kpis, orders)
-        r01 = [c for c in checks if c.check_id == "monthly_revenue_trend"][0]
+        r01 = [c for c in checks if c.check_id == "monthly_performance_trend"][0]
         assert "partial month excluded" in r01.message
 
 
@@ -663,36 +663,34 @@ class TestMonthOverMonthGuard:
         """Data starts mid-February: March vs half a February is not growth."""
         df = _flat_orders(45, start="2025-02-15")  # 2025-02-15 .. 2025-03-31
         checks = self._checks(df)
-        r01 = checks["monthly_revenue_trend"]
+        r01 = checks["monthly_performance_trend"]
         assert r01.result == "na"
-        assert r01.current_value is None
-        assert r01.message == "MoM revenue growth: not evaluated, 2025-02 is only partly covered by the data"
-        # The other two month-over-month checks say the same, instead of disappearing.
-        assert checks["aov_trend"].result == "na"
-        assert (
-            checks["aov_trend"].message == "AOV MoM change: not evaluated, 2025-02 is only partly covered by the data"
-        )
-        assert checks["order_count_trend"].result == "na"
-        assert checks["order_count_trend"].message.endswith("2025-02 is only partly covered by the data")
+        assert set(r01.components) == {"revenue_per_day", "orders_per_day", "aov"}
+        for component in r01.components.values():
+            assert component["result"] == "na"
+            assert component["value"] is None
+            assert component["message"].endswith("2025-02 is only partly covered by the data")
 
     def test_latest_month_cut_by_data_end_is_excluded(self):
         """Data ends on the 20th: 20 days vs a full month is not a decline."""
         df = _flat_orders(79, start="2025-01-01")  # 2025-01-01 .. 2025-03-20
         checks = self._checks(df)
-        r01 = checks["monthly_revenue_trend"]
+        r01 = checks["monthly_performance_trend"]
         assert "partial month excluded" in r01.message
         # Feb vs Jan, not Mar vs Feb; per day, so the flat store shows no change (the totals differ by -9.7%).
-        assert r01.current_value == pytest.approx(0.0)
+        assert r01.components["revenue_per_day"]["value"] == pytest.approx(0.0)
         assert "(average revenue per day, 2025-02 vs 2025-01)" in r01.message
-        assert "partial month excluded" in checks["order_count_trend"].message
+        assert "partial month excluded" in r01.components["orders_per_day"]["message"]
         types = [w["type"] for w in build_review_data(df)["data_quality"]]
         assert "partial_period" in types
 
     def test_complete_months_compare_as_before(self):
         df = _flat_orders(90, start="2025-01-01")  # Jan, Feb, Mar complete
-        r01 = self._checks(df)["monthly_revenue_trend"]
+        r01 = self._checks(df)["monthly_performance_trend"]
         assert "partial" not in r01.message
-        assert r01.current_value == pytest.approx(0.0)  # Mar vs Feb per day; the totals differ by +10.7%
+        assert r01.components["revenue_per_day"]["value"] == pytest.approx(
+            0.0
+        )  # Mar vs Feb per day; the totals differ by +10.7%
 
 
 class TestMonthlyTrendCoverage:
@@ -889,10 +887,12 @@ class TestMonthOverMonthZeroBase:
         df = _flat_orders(90, start="2025-01-01")  # Jan, Feb, Mar complete
         df.loc[df["order_date"].dt.month == 2, "amount"] = 0.0  # February: orders, but no revenue
         checks = {c.check_id: c for c in _build_checks(compute_revenue_kpis(df), compute_cohort_kpis(df), df)}
-        assert checks["aov_trend"].result == "na"
-        assert checks["aov_trend"].current_value is None
-        # Orders per day: one a day in both months, so no change (the totals differ only by month length).
-        assert checks["order_count_trend"].current_value == pytest.approx(0.0)
+        monthly = checks["monthly_performance_trend"]
+        assert monthly.result == "pass"
+        assert monthly.components["aov"]["result"] == "na"
+        assert monthly.components["aov"]["value"] is None
+        # One order a day in both months, despite the different month lengths.
+        assert monthly.components["orders_per_day"]["value"] == pytest.approx(0.0)
 
 
 # ---------------------------------------------------------------------------
@@ -1079,15 +1079,11 @@ class TestDriversDecomposition:
 
 
 # ---------------------------------------------------------------------------
-# Data span (inclusive) and annualised revenue
+# Data span (inclusive)
 # ---------------------------------------------------------------------------
 
 
-def _impact(data, check_id):
-    return next(i["estimated_annual_impact"] for i in data["health"]["top_issues"] if i["id"] == check_id)
-
-
-class TestSpanAndAnnualisation:
+class TestDataSpan:
     def test_span_counts_both_end_dates(self):
         data = build_review_data(load_orders(ORDERS_CSV))  # 2025-01-01 .. 2025-12-30
         entry = next(w for w in data["data_quality"] if w["type"] == "limited_data_span")
@@ -1102,31 +1098,15 @@ class TestSpanAndAnnualisation:
         data = build_review_data(_flat_orders(30))
         assert next(w for w in data["data_quality"] if w["type"] == "short_data_span")["days"] == 30  # was 29
 
-    def test_annualised_revenue_both_ways(self):
-        from claude_ecom.review_engine import annualised_revenue
-
-        assert annualised_revenue(40100.0, 401) == pytest.approx(36500.0)
-        assert annualised_revenue(73000.0, 730) == pytest.approx(36500.0)
-        assert annualised_revenue(20000.0, 200) == pytest.approx(36500.0)
-        assert annualised_revenue(0.0, 200) == 0.0
-        assert annualised_revenue(100.0, 0) == 0.0
-
-    @pytest.mark.parametrize("days", [200, 401, 730])
-    def test_impact_uses_one_year_of_revenue(self, days):
-        # One large first order makes large_order_dependency fail, so there is always an issue to size.
-        df = _flat_orders(days)
-        df.loc[0, "amount"] = 20000.0
-        data = build_review_data(df)
-        annual = float(df["amount"].sum()) * 365 / days
-        assert _impact(data, "large_order_dependency") == round(annual * 0.005, 0)
-        pct = {"critical": 0.03, "high": 0.015, "medium": 0.005}
-        for issue in data["health"]["top_issues"]:
-            share = pct[issue["severity"]] * (0.5 if issue["result"] == "watch" else 1.0)
-            assert issue["estimated_annual_impact"] == round(annual * share, 0), issue["id"]
-
-    def test_401_days_impact_no_longer_overstated(self):
-        data = build_review_data(_flat_orders(401))
-        assert _impact(data, "monthly_revenue_trend") == 274.0  # 36,500 x 0.75%; was 301 from 40,100
+    def test_largest_order_reports_observed_purchase_revenue(self):
+        df = _flat_orders(30)
+        df.loc[0, "amount"] = 20_000
+        health = build_review_data(df)["health"]
+        for section in ("checks", "top_issues"):
+            largest = next(check for check in health[section] if check["id"] == "large_order_dependency")
+            assert largest["measured_amount"] == 20_000
+            assert "largest order" in largest["amount_definition"]
+            assert "estimated_annual_impact" not in largest
 
 
 # ---------------------------------------------------------------------------
@@ -1139,7 +1119,8 @@ def _mom(df):
     from claude_ecom.review_engine import _build_checks
 
     checks = {c.check_id: c for c in _build_checks(compute_revenue_kpis(df), compute_cohort_kpis(df), df)}
-    return [checks[k] for k in ("monthly_revenue_trend", "aov_trend", "order_count_trend")]
+    components = checks["monthly_performance_trend"].components
+    return [components[key] for key in ("revenue_per_day", "aov", "orders_per_day")]
 
 
 class TestMonthOverMonthReasons:
@@ -1148,35 +1129,35 @@ class TestMonthOverMonthReasons:
         df.loc[df["order_date"].dt.month == 2, "amount"] = 0.0
         rev, aov, cnt = _mom(df)
         # Before: "Insufficient data for MoM growth (<2 months)"
-        assert rev.result == "na" and rev.message == "MoM revenue growth: undefined (zero base month 2025-02)"
-        assert aov.result == "na" and aov.message == "AOV MoM change: undefined (zero base month 2025-02)"
-        assert cnt.result != "na"
+        assert rev["result"] == "na" and rev["message"] == "MoM revenue growth: undefined (zero base month 2025-02)"
+        assert aov["result"] == "na" and aov["message"] == "AOV MoM change: undefined (zero base month 2025-02)"
+        assert cnt["result"] != "na"
 
     def test_zero_base_keeps_partial_month_suffix(self):
         df = _flat_orders(100)  # ends 2025-04-10: April is partial, so March is compared with February
         df.loc[df["order_date"].dt.month == 2, "amount"] = 0.0
         rev, aov, cnt = _mom(df)
-        assert rev.message == "MoM revenue growth: undefined (zero base month 2025-02) (partial month excluded)"
-        assert aov.message == "AOV MoM change: undefined (zero base month 2025-02) (partial month excluded)"
-        assert cnt.message.endswith("(partial month excluded)")
+        assert rev["message"] == "MoM revenue growth: undefined (zero base month 2025-02) (partial month excluded)"
+        assert aov["message"] == "AOV MoM change: undefined (zero base month 2025-02) (partial month excluded)"
+        assert cnt["message"].endswith("(partial month excluded)")
 
     def test_month_without_orders_is_a_zero_base_for_all_three(self):
         df = _flat_orders(90)
         df = df[df["order_date"].dt.month != 2]
         for check in _mom(df):
-            assert check.result == "na"
-            assert check.message.endswith(": undefined (no orders in base month 2025-02)")
+            assert check["result"] == "na"
+            assert check["message"].endswith(": undefined (no orders in base month 2025-02)")
 
     def test_too_few_months_gives_one_reason(self):
         for check in _mom(_flat_orders(31)):  # January only
-            assert check.result == "na"
-            assert check.message.endswith(": not evaluated, fewer than two complete months")
+            assert check["result"] == "na"
+            assert check["message"].endswith(": not evaluated, fewer than two complete months")
 
     def test_partly_covered_base_keeps_suffix(self):
         orders = load_orders(SHOPIFY_CSV)  # 2025-01-13 .. 2025-03-28: March partial, January partly covered
         for check in _mom(orders):
-            assert check.result == "na"
-            assert check.message.endswith(
+            assert check["result"] == "na"
+            assert check["message"].endswith(
                 "not evaluated, 2025-01 is only partly covered by the data (partial month excluded)"
             )
 
@@ -1247,10 +1228,10 @@ class TestClustersInReview:
 
         checks = [
             CheckResult(cid, "product", "medium", "watch", cid)
-            for cid in ("price_tier_distribution", "cross_sell_pair_lift", "lifecycle_stage_distribution")
+            for cid in ("multi_item_order_rate", "cross_sell_pair_lift", "lifecycle_stage_distribution")
         ]
         (cluster,) = _build_clusters(checks)
-        assert cluster["checks"] == ["cross_sell_pair_lift", "lifecycle_stage_distribution", "price_tier_distribution"]
+        assert cluster["checks"] == ["cross_sell_pair_lift", "lifecycle_stage_distribution", "multi_item_order_rate"]
 
 
 # ---------------------------------------------------------------------------
@@ -1449,10 +1430,10 @@ class TestPerDayMonthOverMonth:
     def test_flat_store_shows_no_change_between_february_and_march(self):
         df = _flat_orders(120, start="2025-01-01")  # Jan..Apr complete
         rev, aov, orders = _mom(df)
-        assert rev.current_value == pytest.approx(0.0)  # totals: April 3,000 vs March 3,100 = -3.2%
-        assert orders.current_value == pytest.approx(0.0)
-        assert "average revenue per day, 2025-04 vs 2025-03" in rev.message
-        assert "average orders per day" in orders.message
+        assert rev["value"] == pytest.approx(0.0)  # totals: April 3,000 vs March 3,100 = -3.2%
+        assert orders["value"] == pytest.approx(0.0)
+        assert "average revenue per day, 2025-04 vs 2025-03" in rev["message"]
+        assert "average orders per day" in orders["message"]
 
     def test_quiet_month_inside_the_data_is_compared(self):
         """A month the data covers is real however few days had orders: the missing days had zero sales."""
@@ -1460,44 +1441,9 @@ class TestPerDayMonthOverMonth:
         feb = _flat_orders(2, start="2025-02-01").assign(order_id=["F1", "F2"])
         feb["order_date"] = pd.to_datetime(["2025-02-01", "2025-02-28"])
         rev, _, _ = _mom(pd.concat([jan, feb], ignore_index=True))
-        assert "partial" not in rev.message
-        assert rev.current_value == pytest.approx((200 / 28) / 100 - 1)
-        assert rev.result == "fail"
-
-
-class TestSegmentChecks:
-    """Item 5: one-time buyers are never Champions or Loyal; long-inactive customers are At Risk or Lost."""
-
-    def test_two_orders_long_ago_are_lost(self):
-        """Regression: rfm.csv (every customer last ordered 200+ days before the end) had a Lost share of 0%."""
-        rows = []
-        for i in range(40):  # typical interval 200 days; last order 305 days before the end of the data
-            rows.append((f"A{i}", "2024-12-12"))
-            rows.append((f"A{i}", "2025-06-30"))
-        for i in range(33):
-            rows.append((f"B{i}", "2026-04-01"))  # recent one-time buyers
-        rows.append(("B0", "2026-05-01"))
-        df = pd.DataFrame(
-            {
-                "order_id": [f"O{i}" for i in range(len(rows))],
-                "order_date": pd.to_datetime([d for _, d in rows]),
-                "customer_id": [c for c, _ in rows],
-                "amount": 50.0,
-            }
-        )
-        checks = _checks_by_id(build_review_data(df))
-        lost = checks["lost_segment_share"]
-        assert lost["value"] == pytest.approx(40 / 73, abs=1e-3)
-        assert lost["result"] == "fail"
-        assert "typical purchase interval" in lost["message"]
-        assert checks["champions_loyal_share"]["value"] == 0.0
-
-    def test_segment_checks_need_enough_repeat_customers(self):
-        df = _flat_orders(60, n_customers=1000)  # nobody orders twice
-        checks = _checks_by_id(build_review_data(df))
-        for cid in ("champions_loyal_share", "at_risk_segment_share", "lost_segment_share"):
-            assert checks[cid]["result"] == "na"
-            assert "typical purchase interval" in checks[cid]["message"]
+        assert "partial" not in rev["message"]
+        assert rev["value"] == pytest.approx((200 / 28) / 100 - 1)
+        assert rev["result"] == "fail"
 
 
 class TestHeaderOnlyData:
@@ -1535,4 +1481,4 @@ class TestAsOf:
         # The monthly trend and the month-over-month checks stop at the as-of month as well.
         months = [m["month"] for m in data["periods"]["365d"]["monthly_trend"]]
         assert months[-1] == "2026-03"
-        assert "2026-03 vs 2026-02" in _checks_by_id(data)["monthly_revenue_trend"]["message"]
+        assert "2026-03 vs 2026-02" in _checks_by_id(data)["monthly_performance_trend"]["message"]
