@@ -13,7 +13,7 @@ plugin names starting with `claude-`).
 ## Architecture: Hybrid (Python Compute + LLM Interpretation)
 
 ```
-Order data (CSV / Parquet, or rows pulled from a connected source into a file)
+Order data (CSV / Parquet, or a local Shopify sync cache)
     |
     v
 Python engine (skills/ecom/engine/claude_ecom/)  <-- Deterministic: loading, KPIs, comparisons, checks
@@ -40,7 +40,11 @@ skills/               # Agent Skills standard; frontmatter: name, description,
     engine/
       requirements.txt  # Launcher dependencies, including pyarrow
       claude_ecom/          # Bundled Python package (pip install -e .)
-        cli.py              # Click CLI: ecom query | review | validate
+        cli.py              # Click CLI: ecom query | review | validate | shopify
+        shopify.py          # Convert Shopify's sales ledger to Parquet
+        shopify_cli.py      # Run Shopify CLI and interpret its JSON
+        shopify_sync.py     # Sync and check the local Shopify cache
+        shopify_queries/    # Bundled Admin API queries
         query.py            # ecom query: periods, metrics, breakdowns, comparisons
         loader.py           # CSV/Parquet loading; Shopify normalisation; currency,
                             #   revenue definition, grain, warnings on DataFrame.attrs
@@ -91,6 +95,13 @@ ecom query orders.csv --period last-month --by customer_type   # One question (J
 ecom review orders.csv        # Full review (generates review.json)
 ecom review orders.csv --period 90d  # One window (review_90d.json)
 ecom validate orders.csv      # Column mapping diagnostics
+ecom shopify connect --store example-store.myshopify.com
+ecom shopify sync --store example-store.myshopify.com
+ecom shopify status
+ecom query --store example-store.myshopify.com --period last-month
+ecom review --store example-store.myshopify.com
+ecom shopify check --store example-store.myshopify.com
+ecom shopify forget --store example-store.myshopify.com
 skills/ecom/scripts/ecom --force-reinstall   # Rebuild the launcher's dependency environment
 claude plugin eval . --scaffold --allow-tools Bash Write Edit   # Evals (paid); one-time setup in evals/README.md
 ```

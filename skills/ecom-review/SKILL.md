@@ -48,9 +48,10 @@ Use them when the user has told you the fact, not on a guess.
 For a mixed-currency export, use `--only-currency CODE` to review one currency.
 The CLI lists the rows, orders and amount for each currency when a selection is required.
 
-Find the data the way ecom does: the file the user named, then order exports
-in the working directory, then a connected store source (see
-[../ecom/references/data-sources.md](../ecom/references/data-sources.md)).
+Use the named source or look for an order export. For a connected Shopify
+store, run `scripts/ecom shopify status`, then `scripts/ecom shopify sync --store <domain>` and
+`scripts/ecom review --store <domain>`. Give the sync time and follow the
+[data source guide](../ecom/references/data-sources.md) for connection or sync issues.
 Review the whole data range unless the user asked for one window.
 
 ## Read the result

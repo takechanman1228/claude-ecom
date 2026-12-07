@@ -3,7 +3,14 @@
 All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.4.0] — 2026-12-06
+
+- Added `ecom shopify connect`, `sync`, `status`, `check`, and `forget`.
+  Connect through Shopify CLI, resume long exports, refresh changed orders
+  in a private cache, and compare monthly Net sales and orders to Shopify.
+- Both skills can use a connected Shopify store. Use `--store` with
+  `ecom query` and `ecom review` to read its cache.
+- Shopify cache analyses end on the last complete day before the sync in the store's time zone.
 
 - Added `ecom shopify convert` to turn local Shopify bulk sales exports into
   Parquet. The command checks export completeness, reports exclusions, and

@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
+from subprocess import TimeoutExpired
+from zoneinfo import ZoneInfo
 
 import click
 import pandas as pd
 
-from claude_ecom import __version__
+from claude_ecom import __version__, shopify_sync
 from claude_ecom.loader import (
     GENERIC_ORDER_REQUIRED,
     SHOPIFY_ORDER_COLUMNS,
@@ -28,6 +31,7 @@ from claude_ecom.periods import DataRangeError, parse_date_option
 from claude_ecom.query import COMPARE_MODES, DEFAULT_METRICS, METRICS, NAMED_DIMS, PERIOD_FORMS, QueryError
 from claude_ecom.report import generate_review_json, review_json_filename
 from claude_ecom.shopify import API_VERSION as SHOPIFY_API_VERSION
+from claude_ecom.shopify_cli import ShopifyError
 
 
 @click.group()
@@ -39,7 +43,7 @@ def cli():
 
 @cli.group()
 def shopify():
-    """Work with exported Shopify sales data."""
+    """Connect, sync and check Shopify sales data."""
 
 
 @shopify.command("convert")
@@ -85,6 +89,113 @@ def shopify_convert(jsonl, shop, status, expected_objects, out, api_version, sto
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise click.ClickException(str(exc)) from exc
     click.echo(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
+
+
+def _shopify_command(action, *, compact=False, **kwargs):
+    code = 0
+    try:
+        result = action(**kwargs)
+    except ShopifyError as exc:
+        result, code = exc.payload(), 2
+    except TimeoutExpired:
+        result = ShopifyError("offline", "Shopify did not respond; check your connection and retry.").payload()
+        code = 2
+    except OSError:
+        result = ShopifyError("cache_error", "Check access to the local Shopify cache and try again.").payload()
+        code = 2
+    except (KeyError, TypeError, ValueError, AttributeError):
+        result = ShopifyError("invalid_response", "Shopify returned invalid data; check the CLI and retry.").payload()
+        code = 2
+    click.echo(json.dumps(result, ensure_ascii=False, indent=None if compact else 2, allow_nan=False))
+    if code:
+        raise click.exceptions.Exit(code)
+
+
+def _duration(ctx, param, value):
+    match = re.fullmatch(r"([0-9]{1,9})([smhd]?)", value)
+    if not match:
+        raise click.BadParameter("Use seconds or a duration such as 100s, 5m, 6h or 1d.")
+    number, unit = match.groups()
+    return int(number) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[unit]
+
+
+@shopify.command("connect")
+@click.option("--store", required=True, help="Store handle or myshopify.com domain.")
+def shopify_connect(store):
+    """Approve read access in your browser and show the shop context."""
+    _shopify_command(shopify_sync.connect, store=store, notify=lambda text: click.echo(text, err=True))
+
+
+@shopify.command("sync")
+@click.option("--store", required=True, help="Store handle or myshopify.com domain.")
+@click.option("--full", is_flag=True, help="Start a full refresh when there is no pending export.")
+@click.option("--max-age", default="6h", callback=_duration, show_default=True, help="Skip a cache newer than this.")
+@click.option(
+    "--wait",
+    default="100s",
+    callback=_duration,
+    show_default=True,
+    help="Time budget to submit and fetch an export. Zero submits only.",
+)
+@click.option("--json", "compact", is_flag=True, help="Print compact JSON.")
+def shopify_sync_command(store, full, max_age, wait, compact):
+    """Refresh the local cache or resume an earlier export."""
+    _shopify_command(
+        shopify_sync.sync, compact=compact, store=store, full=full, max_age=timedelta(seconds=max_age), wait=wait
+    )
+
+
+@shopify.command("status")
+@click.option("--json", "compact", is_flag=True, help="Print compact JSON.")
+def shopify_status(compact):
+    """List Shopify CLI sessions, caches and pending exports."""
+    _shopify_command(shopify_sync.status, compact=compact)
+
+
+@shopify.command("check")
+@click.option("--store", required=True, help="Store handle or myshopify.com domain.")
+@click.option("--month", help="Closed month in YYYY-MM form. Defaults to the last closed month.")
+def shopify_check(store, month):
+    """Compare monthly net sales and orders with Shopify's sales report."""
+    _shopify_command(shopify_sync.check, store=store, month=month)
+
+
+@shopify.command("forget")
+@click.option("--store", required=True, help="Store handle or myshopify.com domain.")
+def shopify_forget(store):
+    """Delete the store's local cache."""
+    _shopify_command(shopify_sync.forget, store=store)
+
+
+def _orders_input(orders_path, store):
+    if bool(orders_path) == bool(store):
+        raise ShopifyError("invalid_input", "Supply either an order file or --store.")
+    return str(shopify_sync.cached_path(store)) if store else orders_path
+
+
+def _cache_analysis(orders, data_end, as_of, nrows):
+    tz = ZoneInfo(orders.attrs["timezone"])
+    sync_day = datetime.fromisoformat(orders.attrs["synced_through"]).astimezone(tz).date()
+    last_complete_day = sync_day - timedelta(days=1)
+    orders = orders.loc[orders["order_date"] < pd.Timestamp(sync_day)].copy()
+    if orders.attrs.get("currency") == "mixed" and orders["currency"].nunique() == 1:
+        orders.attrs["currency"] = orders["currency"].dropna().iloc[0]
+    orders.attrs["load_warnings"] = [
+        *(orders.attrs.get("load_warnings") or []),
+        {
+            "type": "shopify_complete_days",
+            "message": (
+                f"Shopify data runs through {last_complete_day} in {tz.key}. Sync-day and later rows are excluded."
+            ),
+        },
+    ]
+    if data_end is not None:
+        data_end = min(data_end, last_complete_day)
+    elif not nrows:
+        data_end = last_complete_day
+    if as_of is not None:
+        as_of = min(as_of, last_complete_day)
+    return orders, data_end, as_of, last_complete_day
 
 
 # ---------------------------------------------------------------------------
@@ -180,7 +291,8 @@ def _load_fail(path: str, exc: Exception) -> None:
 
 
 @cli.command()
-@click.argument("orders_path")
+@click.argument("orders_path", required=False)
+@click.option("--store", help="Read the local Shopify cache for this store instead of a file.")
 @click.option(
     "--period",
     type=click.Choice(["30d", "90d", "365d"]),
@@ -200,6 +312,7 @@ def _load_fail(path: str, exc: Exception) -> None:
 @click.option("--timezone", default=None, help=_TIMEZONE_HELP)
 def review(
     orders_path,
+    store,
     period,
     output,
     fmt,
@@ -217,6 +330,11 @@ def review(
     from claude_ecom.review_engine import build_review_data
 
     # Progress goes to stderr so stdout stays clean for callers that capture it.
+    try:
+        orders_path = _orders_input(orders_path, store)
+    except ShopifyError as exc:
+        click.echo(json.dumps(exc.payload()))
+        raise click.exceptions.Exit(2) from None
     click.echo("Loading data...", err=True)
     try:
         orders = load_orders(
@@ -229,6 +347,9 @@ def review(
             date_format=date_format,
             timezone=timezone,
         )
+        reference_date = None
+        if store:
+            orders, data_end, as_of, reference_date = _cache_analysis(orders, data_end, as_of, nrows)
         require_single_currency(orders)
     except MixedCurrencyError as exc:
         click.echo(f"Error: {exc}", err=True)
@@ -250,12 +371,19 @@ def review(
         sys.exit(1)
 
     for warning in orders.attrs.get("load_warnings") or []:
-        if warning.get("type") == "currency_filtered":
+        if warning.get("type") in {"currency_filtered", "shopify_complete_days"}:
             click.echo(warning["message"], err=True)
 
     click.echo("Building review...", err=True)
     try:
-        review_data = build_review_data(orders, period=period, ref_date=as_of, data_start=data_start, data_end=data_end)
+        review_data = build_review_data(
+            orders,
+            period=period,
+            ref_date=as_of,
+            data_start=data_start,
+            data_end=data_end,
+            reference_date=reference_date,
+        )
     except DataRangeError as exc:  # a declared range or --as-of that contradicts the file
         if as_of:
             history = shopify_historical_status_warning(orders.attrs, data_start or date.min, as_of, historical=True)
@@ -294,11 +422,12 @@ Examples:
 \b
 Periods (--period):
   last-month, last-quarter, last-year   most recent COMPLETE calendar month / quarter / year in the data
-  this-month, this-quarter, this-year   period to date (start of period to the last order date)
+  this-month, this-quarter, this-year   period to date
   YYYY-MM, YYYY-Qn, YYYY                a calendar month, quarter or year (2026-03, 2026-Q1, 2026)
-  <N>d                                  trailing N days ending at the last order date (7d, 30d, 90d, 365d, ...)
+  <N>d                                  trailing N days (7d, 30d, 90d, 365d, ...)
   all                                   the whole file (default)
-Relative periods are anchored to the end of the data (or --as-of), not to today.
+Relative periods use the end of a file or the last complete day before the Shopify sync in the store's time zone.
+--as-of overrides that date. With --store it is capped at the last complete day.
 --as-of ignores every order after that date, for every period, comparison and breakdown.
 The data is taken to cover its first to its last order date; --data-start / --data-end declare a wider
 range when the export covers days without orders (those days then count as zero sales).
@@ -338,7 +467,8 @@ Every metric returned is defined in the output's "definitions" block.
 
 
 @cli.command(help=_query_help())
-@click.argument("orders_path")
+@click.argument("orders_path", required=False)
+@click.option("--store", help="Read the local Shopify cache for this store instead of a file.")
 @click.option("--period", default=None, help=f"Period to analyse: {PERIOD_FORMS}. [default: all]")
 @click.option("--start", default=None, help="Range start, YYYY-MM-DD inclusive (overrides --period).")
 @click.option("--end", default=None, help="Range end, YYYY-MM-DD inclusive (overrides --period).")
@@ -365,6 +495,7 @@ Every metric returned is defined in the output's "definitions" block.
 @click.option("--pretty", is_flag=True, help="Indent the JSON output.")
 def query(
     orders_path,
+    store,
     period,
     start,
     end,
@@ -394,6 +525,7 @@ def query(
             click.echo(json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False))
 
     try:
+        orders_path = _orders_input(orders_path, store)
         parse_metrics(metrics)  # fail on a bad metric name before reading the file
         currency = _check_currency(currency)  # a bad code is a JSON error like any other input
         only_currency = _check_currency(only_currency, "--only-currency")
@@ -407,6 +539,9 @@ def query(
             date_format=date_format,
             timezone=timezone,
         )
+        reference_date = None
+        if store:
+            orders, data_end, as_of, reference_date = _cache_analysis(orders, data_end, as_of, nrows)
         result = run_query(
             orders,
             period=period,
@@ -420,9 +555,10 @@ def query(
             sort=sort,
             data_start=data_start,
             data_end=data_end,
+            reference_date=reference_date,
         )
     except Exception as exc:  # every failure becomes one JSON error document on stdout
-        payload = error_payload(exc)
+        payload = exc.payload() if isinstance(exc, ShopifyError) else error_payload(exc)
         emit(payload)
         click.echo(f"ecom query: {payload['error']['message']}", err=True)
         sys.exit(2)
