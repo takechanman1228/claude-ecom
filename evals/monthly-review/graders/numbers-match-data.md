@@ -25,3 +25,8 @@ quantities contradicts them.
 FAIL if a stated revenue, order count, AOV or growth rate for one of these
 windows is clearly different from the ground truth, or if the report
 contains fewer than three checkable figures.
+
+FAIL if the report gives an annual revenue impact for a health check based
+on its severity, or presents a hypothetical recovery amount as measured.
+Observed amounts and revenue decomposition are allowed when supported by
+the engine output.

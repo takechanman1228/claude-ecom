@@ -67,7 +67,7 @@ Review the whole data range unless the user asked for one window.
   not fully inside the data, and the change fields and drivers are null.
 - `health.checks` are pass / watch / fail signals across revenue, customers
   and products, or `na` when the data cannot support a verdict.
-  `health.top_issues` is the failing subset, sorted by impact.
+  `health.top_issues` lists failures before watches, then orders issues by measured amount and check ID.
 - `action_candidates` are the engine's suggestions. Treat them as raw
   material to refine in business language, not as text to copy.
 - `data_quality` lists warnings such as a partial latest month.
@@ -108,7 +108,6 @@ Load these as the review needs them:
 | [review-narratives.md](references/review-narratives.md) | Choosing the story arc, with worked examples |
 | [finding-clusters.md](references/finding-clusters.md) | Grouping related checks into one theme |
 | [recommended-actions.md](references/recommended-actions.md) | Turning watch and fail checks into actions |
-| [impact-formulas.md](references/impact-formulas.md) | Estimating the revenue impact of a fix |
 | [health-checks.md](references/health-checks.md) | What a check measures and its thresholds |
 | [../ecom/references/benchmarks.md](../ecom/references/benchmarks.md) | Comparing a KPI with industry ranges |
 

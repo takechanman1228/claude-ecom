@@ -623,17 +623,6 @@ def _compute_monthly_trend(
 MIN_TREND_HISTORY_DAYS = 90
 
 
-def annualised_revenue(total_revenue: float, span_days: int) -> float:
-    """Revenue over *span_days* (inclusive) scaled to 365 days; 0.0 when there is nothing to scale.
-
-    Scales both ways: a 200-day file is scaled up, a two-year file down, so
-    ``estimated_annual_impact`` is a share of one year's revenue either way.
-    """
-    if span_days <= 0 or not math.isfinite(total_revenue) or total_revenue <= 0:
-        return 0.0
-    return float(total_revenue) * 365 / span_days
-
-
 DEFAULT_REVENUE_BASIS = "as_supplied"
 DEFAULT_REVENUE_DEFINITION = "Amount column used as supplied; tax, shipping and refund treatment not verified"
 NEW_CUSTOMER_DEFINITION = "First order in the supplied data falls inside the period"
@@ -1142,7 +1131,8 @@ def _build_checks(
     # large_order_dependency — Large Order Dependency (largest order / revenue from orders)
     if order_revenue > 0 and len(orders):
         order_amounts = orders.groupby("order_id")["amount"].sum()
-        largest_share = order_amounts.max() / order_revenue
+        largest_amount = float(order_amounts.max())
+        largest_share = largest_amount / order_revenue
         checks.append(
             CheckResult(
                 "large_order_dependency",
@@ -1152,6 +1142,8 @@ def _build_checks(
                 f"Largest order share of revenue: {largest_share:.1%}",
                 largest_share,
                 0.05,
+                measured_amount=largest_amount,
+                amount_definition="Purchase revenue from the largest order in the supplied data, before adjustments",
             )
         )
 
@@ -1783,14 +1775,10 @@ def build_review_data(
             }
         )
 
-    # Annualise revenue: the data's total (net of adjustments) scaled to 365 days,
-    # up for a span shorter than a year and down for a longer one.
-    annual_revenue = annualised_revenue(rev_kpis["total_revenue"], data_span_days)
-
     # 8. Top issues + action candidates + finding clusters
     from .report import _build_clusters
 
-    top_issues = build_top_issues(checks, annual_revenue, decimals=decimals if currency else 0)
+    top_issues = build_top_issues(checks, decimals=decimals)
     action_candidates = build_action_candidates(top_issues)
 
     for key in ("total_revenue", "total_adjustments"):
@@ -1822,6 +1810,7 @@ def build_review_data(
                     "message": c.message,
                     "value": c.current_value,
                     "threshold": c.threshold,
+                    **c.measured_figure(decimals),
                 }
                 for c in checks
             ],

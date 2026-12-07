@@ -1,4 +1,4 @@
-"""Check result types, impact estimation, and action builders."""
+"""Check results, issue ranking, and action candidates."""
 
 from __future__ import annotations
 
@@ -16,121 +16,41 @@ class CheckResult:
     message: str = ""
     current_value: float | str | None = None
     threshold: float | str | None = None
-    recommended_action: str = ""
+    measured_amount: float | None = None
+    amount_definition: str = ""
 
-
-def _check_specific_impact(c: CheckResult, annual_revenue: float) -> float | None:
-    """Compute check-specific revenue impact when current_value is available.
-
-    Returns None if no formula exists for this check or data is missing.
-    """
-    if c.current_value is None:
-        return None
-    try:
-        val = float(c.current_value)
-    except (ValueError, TypeError):
-        return None
-
-    formulas: dict[str, tuple[float, object]] = {
-        # Discount rate: margin recovery from reducing discounts
-        "avg_discount_rate_trend": (0.12, lambda v, rev: rev * max(0, v - 0.12) * 0.5),
-    }
-
-    entry = formulas.get(c.check_id)
-    if entry is None:
-        return None
-    _, fn = entry
-    result = fn(val, annual_revenue)
-    if result is None or result < 0:
-        return None
-    return result
-
-
-def estimate_revenue_impact(check_results: list[CheckResult], annual_revenue: float, *, decimals: int = 0) -> dict:
-    """Estimate revenue impact of fixing fail/watch checks.
-
-    Uses check-specific formulas when available, falling back to
-    severity-based heuristics.
-    """
-    if annual_revenue <= 0:
-        return {}
-
-    severity_pct = {
-        "critical": 0.03,
-        "high": 0.015,
-        "medium": 0.005,
-        "low": 0.001,
-    }
-
-    impacts: dict[str, dict] = {}
-    for c in check_results:
-        if c.result.lower() in ("pass", "na"):
-            continue
-
-        # Try check-specific formula first
-        specific = _check_specific_impact(c, annual_revenue)
-        if specific is not None:
-            est = specific
-            confidence = "high"
-        else:
-            # Fallback: severity-based estimate; a "watch" is half a "fail"
-            pct = severity_pct.get(c.severity.lower(), 0.005)
-            if c.result.lower() == "watch":
-                pct *= 0.5
-            est = annual_revenue * pct
-            confidence = (
-                "high" if c.severity.lower() == "critical" else ("medium" if c.severity.lower() == "high" else "low")
-            )
-
-        impacts[c.check_id] = {
-            "annual_revenue_impact": round(est, decimals),
-            "confidence": confidence,
-            "severity": c.severity,
-            "result": c.result,
+    def measured_figure(self, decimals: int) -> dict:
+        if self.measured_amount is None:
+            return {}
+        return {
+            "measured_amount": round(self.measured_amount, decimals),
+            "amount_definition": self.amount_definition,
         }
 
-    return impacts
 
-
-# ---------------------------------------------------------------------------
-# Builders for unified review model
-# ---------------------------------------------------------------------------
-
-_SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3}
-
-
-def build_top_issues(
-    checks: list[CheckResult], annual_revenue: float, max_issues: int = 10, *, decimals: int = 0
-) -> list[dict]:
-    """Build pre-sorted top issues from non-pass checks.
-
-    Sorted by severity * impact. Each entry contains id, category, severity,
-    result, message, and estimated_annual_impact.
-    """
-    impacts = estimate_revenue_impact(checks, annual_revenue, decimals=decimals)
-    issues = []
-    for c in checks:
-        if c.result.lower() in ("pass", "na"):
-            continue
-        imp = impacts.get(c.check_id, {})
-        issues.append(
-            {
-                "id": c.check_id,
-                "category": c.category,
-                "severity": c.severity,
-                "result": c.result,
-                "message": c.message,
-                "estimated_annual_impact": imp.get("annual_revenue_impact", 0),
-            }
-        )
-    issues.sort(
-        key=lambda x: (
-            _SEVERITY_ORDER.get(x["severity"].lower(), 9),
-            x["result"].lower() != "fail",
-            -x["estimated_annual_impact"],
-        )
+def build_top_issues(checks: list[CheckResult], max_issues: int = 10, *, decimals: int = 2) -> list[dict]:
+    """Rank failures before watches, then by measured amount and check ID."""
+    flagged = (check for check in checks if check.result in ("fail", "watch"))
+    ranked = sorted(
+        flagged,
+        key=lambda check: (
+            check.result != "fail",
+            check.measured_amount is None,
+            -(check.measured_amount or 0),
+            check.check_id,
+        ),
     )
-    return issues[:max_issues]
+    return [
+        {
+            "id": check.check_id,
+            "category": check.category,
+            "severity": check.severity,
+            "result": check.result,
+            "message": check.message,
+            **check.measured_figure(decimals),
+        }
+        for check in ranked[:max_issues]
+    ]
 
 
 _SEVERITY_TIMELINE = {
@@ -171,8 +91,7 @@ _ACTION_TEMPLATES: dict[str, str] = {
 def build_action_candidates(top_issues: list[dict], max_actions: int = 10) -> list[dict]:
     """Build action candidates from top issues with severity-based timelines.
 
-    Each entry contains action, source_check, severity, estimated_annual_impact,
-    and timeline.
+    Each entry contains action, source_check, severity, and timeline.
     """
     actions = []
     seen_checks: set[str] = set()
@@ -189,7 +108,6 @@ def build_action_candidates(top_issues: list[dict], max_actions: int = 10) -> li
                 "action": action_text,
                 "source_check": cid,
                 "severity": issue["severity"],
-                "estimated_annual_impact": issue["estimated_annual_impact"],
                 "timeline": _SEVERITY_TIMELINE.get(issue["severity"].lower(), "this_quarter"),
             }
         )

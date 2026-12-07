@@ -4,41 +4,7 @@ from claude_ecom.checks import (
     CheckResult,
     build_action_candidates,
     build_top_issues,
-    estimate_revenue_impact,
 )
-
-
-class TestEstimateImpact:
-    def test_pass_excluded(self):
-        checks = [CheckResult("monthly_revenue_trend", "revenue", "high", "pass")]
-        impacts = estimate_revenue_impact(checks, 1_000_000)
-        assert len(impacts) == 0
-
-    def test_fail_has_impact(self):
-        checks = [CheckResult("monthly_revenue_trend", "revenue", "critical", "fail")]
-        impacts = estimate_revenue_impact(checks, 1_000_000)
-        assert "monthly_revenue_trend" in impacts
-        assert impacts["monthly_revenue_trend"]["annual_revenue_impact"] > 0
-        assert impacts["monthly_revenue_trend"]["confidence"] == "high"
-
-    def test_watch_is_half_of_fail(self):
-        """Results are pass/watch/fail; the watch discount used to test for "warning" and never applied."""
-        checks = [
-            CheckResult("repeat_purchase_rate", "customer", "critical", "fail"),
-            CheckResult("champions_loyal_share", "customer", "critical", "watch"),
-        ]
-        impacts = estimate_revenue_impact(checks, 1_000_000)
-        assert impacts["repeat_purchase_rate"]["annual_revenue_impact"] == 30_000
-        assert impacts["champions_loyal_share"]["annual_revenue_impact"] == 15_000
-
-    def test_watch_ranks_below_fail_of_same_severity_by_impact(self):
-        checks = [
-            CheckResult("daily_revenue_volatility", "revenue", "medium", "watch", "w"),
-            CheckResult("large_order_dependency", "revenue", "medium", "fail", "f"),
-        ]
-        issues = {i["id"]: i for i in build_top_issues(checks, 1_000_000)}
-        assert issues["daily_revenue_volatility"]["estimated_annual_impact"] == 2_500
-        assert issues["large_order_dependency"]["estimated_annual_impact"] == 5_000
 
 
 class TestBuildTopIssues:
@@ -47,27 +13,31 @@ class TestBuildTopIssues:
             CheckResult("monthly_revenue_trend", "revenue", "high", "pass"),
             CheckResult("repeat_customer_revenue_share", "revenue", "critical", "fail", "test", 0.1, 0.3),
         ]
-        issues = build_top_issues(checks, 1_000_000)
+        issues = build_top_issues(checks)
         assert len(issues) == 1
         assert issues[0]["id"] == "repeat_customer_revenue_share"
 
-    def test_sorted_by_severity(self):
+    def test_fail_before_watch_then_measured_amount_then_id(self):
         checks = [
-            CheckResult("daily_revenue_volatility", "revenue", "medium", "watch", "low sev"),
-            CheckResult("repeat_customer_revenue_share", "revenue", "critical", "fail", "high sev"),
+            CheckResult("watch", "revenue", "critical", "watch", measured_amount=1000),
+            CheckResult("c", "revenue", "high", "fail"),
+            CheckResult("b", "revenue", "high", "fail", measured_amount=100),
+            CheckResult("a", "revenue", "medium", "fail", measured_amount=100),
+            CheckResult("d", "revenue", "medium", "fail", measured_amount=200),
+            CheckResult("unavailable", "revenue", "critical", "na"),
         ]
-        issues = build_top_issues(checks, 1_000_000)
-        assert issues[0]["id"] == "repeat_customer_revenue_share"
+        issues = build_top_issues(checks)
+        assert [issue["id"] for issue in issues] == ["d", "a", "b", "c", "watch"]
 
     def test_max_issues(self):
         checks = [CheckResult(f"test_check_{i}", "revenue", "medium", "fail") for i in range(20)]
-        issues = build_top_issues(checks, 1_000_000, max_issues=5)
+        issues = build_top_issues(checks, max_issues=5)
         assert len(issues) <= 5
 
-    def test_has_estimated_impact(self):
+    def test_no_amount_without_observed_evidence(self):
         checks = [CheckResult("repeat_customer_revenue_share", "revenue", "critical", "fail", "test", 0.1, 0.3)]
-        issues = build_top_issues(checks, 1_000_000)
-        assert "estimated_annual_impact" in issues[0]
+        issues = build_top_issues(checks)
+        assert "measured_amount" not in issues[0]
 
 
 class TestBuildActionCandidates:
@@ -79,7 +49,6 @@ class TestBuildActionCandidates:
                 "severity": "high",
                 "result": "fail",
                 "message": "test",
-                "estimated_annual_impact": 50000,
             },
         ]
         actions = build_action_candidates(issues)
@@ -95,7 +64,6 @@ class TestBuildActionCandidates:
                 "severity": "medium",
                 "result": "fail",
                 "message": "test",
-                "estimated_annual_impact": 1000,
             }
             for i in range(20)
         ]
@@ -110,7 +78,6 @@ class TestBuildActionCandidates:
                 "severity": "critical",
                 "result": "fail",
                 "message": "test",
-                "estimated_annual_impact": 100000,
             },
         ]
         actions = build_action_candidates(issues)

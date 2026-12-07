@@ -35,13 +35,8 @@ checks include attributable post-order activity from sale files. Product
 revenue concentration is undefined if a product has negative net revenue
 or the total is nonpositive.
 
-`severity` (critical, high, medium) is the engine's view of how much a
-failing check matters. It orders `health.top_issues` (fail ahead of watch
-within a severity), sets the default timeline of `action_candidates`, and
-sets the engine's `estimated_annual_impact`: a fixed share of annual revenue
-by severity, with a watch result estimated at half a fail (only
-`avg_discount_rate_trend` has its own formula). It is not a score, and the
-review reports signals, not scores or check ids.
+`severity` sets the suggested action timeline. Top issues sort by result
+(fail before watch), then by observed amount and check ID.
 
 Discount checks need a discount column, the margin check needs a cost
 column, and the product checks need a SKU or product name column. A check

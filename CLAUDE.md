@@ -51,7 +51,7 @@ skills/               # Agent Skills standard; frontmatter: name, description,
         periods.py          # Trailing windows, window coverage (complete-window rule)
         review_engine.py    # Period-based review builder (30d/90d/365d) + checks
         report.py           # review.json writer (strict JSON, no NaN/Infinity)
-        checks.py           # Check result type, impact estimation, top issues, actions
+        checks.py           # Check results, ranking, and action candidates
         metrics.py cohort.py product.py pricing.py   # KPI building blocks
     agents/openai.yaml  # Codex UI metadata
   ecom-review/        # Full business review -> REVIEW.md

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "claude-ecom"
-version = "0.4.0"
+version = "0.4.1"
 description = "Ecommerce order-data analytics engine behind the ecommerce-skills agent skills: KPI queries and full business reviews from order exports"
 readme = "README.md"
 license = "MIT"

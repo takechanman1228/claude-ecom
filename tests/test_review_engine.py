@@ -1079,15 +1079,11 @@ class TestDriversDecomposition:
 
 
 # ---------------------------------------------------------------------------
-# Data span (inclusive) and annualised revenue
+# Data span (inclusive)
 # ---------------------------------------------------------------------------
 
 
-def _impact(data, check_id):
-    return next(i["estimated_annual_impact"] for i in data["health"]["top_issues"] if i["id"] == check_id)
-
-
-class TestSpanAndAnnualisation:
+class TestDataSpan:
     def test_span_counts_both_end_dates(self):
         data = build_review_data(load_orders(ORDERS_CSV))  # 2025-01-01 .. 2025-12-30
         entry = next(w for w in data["data_quality"] if w["type"] == "limited_data_span")
@@ -1102,31 +1098,15 @@ class TestSpanAndAnnualisation:
         data = build_review_data(_flat_orders(30))
         assert next(w for w in data["data_quality"] if w["type"] == "short_data_span")["days"] == 30  # was 29
 
-    def test_annualised_revenue_both_ways(self):
-        from claude_ecom.review_engine import annualised_revenue
-
-        assert annualised_revenue(40100.0, 401) == pytest.approx(36500.0)
-        assert annualised_revenue(73000.0, 730) == pytest.approx(36500.0)
-        assert annualised_revenue(20000.0, 200) == pytest.approx(36500.0)
-        assert annualised_revenue(0.0, 200) == 0.0
-        assert annualised_revenue(100.0, 0) == 0.0
-
-    @pytest.mark.parametrize("days", [200, 401, 730])
-    def test_impact_uses_one_year_of_revenue(self, days):
-        # One large first order makes large_order_dependency fail, so there is always an issue to size.
-        df = _flat_orders(days)
-        df.loc[0, "amount"] = 20000.0
-        data = build_review_data(df)
-        annual = float(df["amount"].sum()) * 365 / days
-        assert _impact(data, "large_order_dependency") == round(annual * 0.005, 0)
-        pct = {"critical": 0.03, "high": 0.015, "medium": 0.005}
-        for issue in data["health"]["top_issues"]:
-            share = pct[issue["severity"]] * (0.5 if issue["result"] == "watch" else 1.0)
-            assert issue["estimated_annual_impact"] == round(annual * share, 0), issue["id"]
-
-    def test_401_days_impact_no_longer_overstated(self):
-        data = build_review_data(_flat_orders(401))
-        assert _impact(data, "monthly_revenue_trend") == 274.0  # 36,500 x 0.75%; was 301 from 40,100
+    def test_largest_order_reports_observed_purchase_revenue(self):
+        df = _flat_orders(30)
+        df.loc[0, "amount"] = 20_000
+        health = build_review_data(df)["health"]
+        for section in ("checks", "top_issues"):
+            largest = next(check for check in health[section] if check["id"] == "large_order_dependency")
+            assert largest["measured_amount"] == 20_000
+            assert "largest order" in largest["amount_definition"]
+            assert "estimated_annual_impact" not in largest
 
 
 # ---------------------------------------------------------------------------

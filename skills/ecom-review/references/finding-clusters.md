@@ -130,6 +130,4 @@ which to lead with, and the size of the numbers can override it:
    takes longest to fix.
 4. Concentration risk, because it is an exposure more than a current loss.
 
-Within a cluster, lead with the failing check of highest severity, and use
-`estimated_annual_impact` only to break ties: it is a coarse estimate (see
-[impact-formulas.md](impact-formulas.md)).
+Use the order in `health.top_issues` to break ties.

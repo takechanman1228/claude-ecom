@@ -6,7 +6,7 @@ never a guess. Do not invent data that is not here.
 
 ```jsonc
 {
-  "version": "0.3.1",
+  "version": "0.4.1",
 
   // --- Metadata: state these, never assume them ---
   "metadata": {
@@ -151,15 +151,13 @@ never a guess. Do not invent data that is not here.
       // ... more checks
     ],
     "top_issues": [
-      // Fail and watch checks only. Sorted by severity, then fail before watch,
-      // then by estimated_annual_impact. Max 10.
+      // Fail before watch, then largest observed amount, then check ID. Max 10.
       {
         "id": "multi_item_order_rate",
         "category": "product",
         "severity": "medium",
         "result": "fail",
-        "message": "Multi-item order rate: 0.0%",
-        "estimated_annual_impact": 77573  // coarse estimate; a watch is half a fail
+        "message": "Multi-item order rate: 0.0%"
       }
       // ...
     ],
@@ -183,7 +181,6 @@ never a guess. Do not invent data that is not here.
       "action": "Introduce product bundles to increase multi-item orders",
       "source_check": "multi_item_order_rate",  // internal reference
       "severity": "medium",
-      "estimated_annual_impact": 77573,
       "timeline": "this_quarter"        // critical: this_week | high: this_month | medium: this_quarter
     }
     // ... one per top issue, in the same order; max 10
@@ -393,8 +390,10 @@ never a guess. Do not invent data that is not here.
 **Health checks**
 
 - `health.checks` contains every check result; `health.top_issues` is a
-  filtered/sorted subset (fail and watch only, max 10, sorted by severity,
-  then fail before watch, then estimated impact).
+  filtered subset (max 10) ordered by fail before watch, then descending
+  observed amount when available, then check ID. A check with a directly
+  observed currency amount includes `measured_amount` and
+  `amount_definition` in both lists. Other checks omit both fields.
 - Month-over-month checks (`monthly_revenue_trend`, `aov_trend`,
   `order_count_trend`) compare the latest calendar month with the month
   before it. Revenue and order count are compared as averages per day of
@@ -411,12 +410,6 @@ never a guess. Do not invent data that is not here.
   `na` on its own when its base month's value is zero ("undefined (zero base
   month 2025-02)").
 - `result: "na"` means the check could not be evaluated; it is not a pass.
-- `estimated_annual_impact` is a coarse estimate, mostly a fixed share of
-  revenue by severity, with a watch at half a fail; see
-  [impact-formulas.md](impact-formulas.md). The revenue it starts from is
-  the data's total scaled to one year: total revenue times 365 divided by
-  the days the data spans, counting both the first and the last order date.
-  A shorter span is scaled up and a longer one down.
 - `health.clusters` lists the finding clusters that are active: those with
   two or more checks on watch or fail. Each gives the `checks` involved
   (worst first: by severity, then fail before watch), their messages in
