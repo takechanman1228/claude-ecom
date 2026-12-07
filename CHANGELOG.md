@@ -9,6 +9,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   performance check with three component results. Removed converting SKU
   rate, price tier distribution, and the three RFM segment share checks.
   Their cutoffs did not establish whether a store was healthy.
+- Added a synthetic order-line contract that pins the principal metrics
+  and records pending definition changes as strict expected failures.
+- Replaced generic benchmarks, calendars and action recipes with shorter
+  references to engine definitions and the report format.
 - ABC classification includes the product that crosses 80% of cumulative
   revenue in class A and the product that crosses 95% in class B.
 - Removed estimated annual impact from reviews. The estimates applied fixed

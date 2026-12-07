@@ -35,7 +35,7 @@ skills/               # Agent Skills standard; frontmatter: name, description,
                       #   license, compatibility, allowed-tools only
   ecom/               # Questions about a store, answered inline
     SKILL.md
-    references/       # benchmarks.md, data-sources.md
+    references/       # data-sources.md
     scripts/ecom      # Launcher: installs dependencies, then runs the bundled engine
     engine/
       requirements.txt  # Launcher dependencies, including pyarrow
@@ -56,7 +56,7 @@ skills/               # Agent Skills standard; frontmatter: name, description,
     agents/openai.yaml  # Codex UI metadata
   ecom-review/        # Full business review -> REVIEW.md
     SKILL.md
-    references/       # review-schema, report-format, narratives, checks, ...
+    references/       # review-schema, report-format, health-checks
     scripts/ecom      # Forwards to ../../ecom/scripts/ecom
     agents/openai.yaml
 .agents/skills/       # Symlinks to skills/* so Codex sees them in this repo
@@ -126,6 +126,6 @@ claude plugin eval . --scaffold --allow-tools Bash Write Edit   # Evals (paid); 
   customers, units or products
 - Currency and revenue definition come from the data (or the caller); never assume them
 - Python handles computation; the agent handles interpretation
-- Reference files (`skills/*/references/*.md`) are the knowledge base for interpretation
+- Reference files (`skills/*/references/*.md`) document engine definitions, data sources and report format
 - Reports output to current directory by default (--output flag)
 - Never present raw numbers without business context; state data gaps next to the conclusion they affect

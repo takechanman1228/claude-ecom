@@ -42,7 +42,7 @@ result, a directly observed amount when available, and the check ID.
 
 1. Add the computation in the appropriate module (`skills/ecom/engine/claude_ecom/metrics.py`, `cohort.py`, `product.py`, `pricing.py`). On line-item files, compute order-level figures per order, not per row.
 2. Add the check to `_build_checks()` in `skills/ecom/engine/claude_ecom/review_engine.py`
-3. Document it in `skills/ecom-review/references/health-checks.md` (and in `recommended-actions.md` / `finding-clusters.md` if it needs an action or belongs to a theme)
+3. Document it in `skills/ecom-review/references/health-checks.md`
 4. Add a test in `tests/`
 5. Run `pytest tests/ -v` to verify
 
