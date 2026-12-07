@@ -3,6 +3,28 @@
 All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.0] — 2026-12-06
+
+- Added `ecom customers overview|cohorts|ltv|tiers|retention|second-order|lapsed`
+  to the existing `ecom` skill. All commands accept an order file or a local
+  Shopify cache. Cohorts and observed LTV support cuts by first-order discount
+  or lead SKU. Lapsed lists are written to local CSVs, with aggregates on stdout.
+- Cohort figures use equal follow-up and carry explicit maturity dates.
+  Comparisons omit small, partial and first-seen-only cohorts. Customer
+  behavior rates require at least 50% identified purchase revenue.
+- Query adds `first_order_revenue`, `later_order_revenue` and
+  `identified_revenue_share`. The existing new-versus-returning customer
+  split still classifies all purchases in the window by customer.
+- Query and review withhold the repeat purchase rate when less than half
+  of purchase revenue is identified. Review's later-order revenue check now
+  counts other orders placed on the first day. Its concentration check rounds
+  the top decile customer count up and uses identified purchase revenue.
+- Review's second-purchase check uses the median later-day gap among buyers
+  who return within 365 days, for an acquisition window with full follow-up.
+- Generic files can supply `is_adjustment` explicitly. Adjustment rows keep
+  their recorded dates, including when they share a purchase order ID.
+  Files without roles still infer adjustments from negative order totals.
+
 ## [0.4.1] — 2026-12-06
 
 - Combined monthly revenue, order volume, and AOV into one monthly

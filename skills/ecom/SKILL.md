@@ -3,7 +3,8 @@ name: ecom
 description: >-
   Answer questions about an online store's sales, customers and products from
   its order data: revenue, orders, average order value, new vs returning
-  customers, repeat purchase, discounts, top products, and how any of these
+  customers, repeat purchase, retention, cohorts, observed LTV, lapsed customers,
+  discounts, top products, and how any of these
   changed over time. Use when the user asks things like "how was last month?",
   "why did revenue drop?", "how is retention?" or "what are our best sellers?"
   about a store's order export (Shopify or any order CSV or Parquet) or a
@@ -33,6 +34,17 @@ engine’s libraries on first use and prints query results as one JSON document.
 scripts/ecom query orders.csv --period last-month
 scripts/ecom query orders.csv --period 90d --metrics customers,repeat_customers,repeat_rate
 scripts/ecom query orders.csv --start 2026-01-01 --end 2026-03-31 --compare yoy --by customer_type
+```
+
+For retention, acquisition cohorts, observed LTV, spend tiers, time to a
+second purchase, or lapsed customers, use `scripts/ecom customers`. Read the
+[customer analytics guide](references/customers.md) for command selection,
+coverage flags, and the local lapsed CSV.
+
+```bash
+scripts/ecom customers retention orders.csv --period 90d --compare yoy
+scripts/ecom customers ltv orders.csv --by month --horizons 30,90,365
+scripts/ecom customers second-order orders.csv --horizon 90 --acquired 90
 ```
 
 Relative periods anchor to the last date in the file or the last complete
