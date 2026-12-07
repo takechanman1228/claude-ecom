@@ -7,7 +7,8 @@ description: >-
   changed over time. Use when the user asks things like "how was last month?",
   "why did revenue drop?", "how is retention?" or "what are our best sellers?"
   about a store's order export (Shopify or any order CSV or Parquet) or a
-  connected store data source. Do not use to explain ecommerce terms when no
+  connected store data source. Also use to connect, sync, or check a Shopify
+  store. Do not use to explain ecommerce terms when no
   store data is involved, or for ad-platform and web-analytics reporting. For
   a full written business review or store health report, use ecom-review.
 license: MIT
@@ -41,10 +42,10 @@ what they show.
 - Use the file or source the user named. Otherwise look for order exports in
   the working directory (CSV or Parquet). If several plausible files exist,
   ask which one.
-- If there is no file but a store data source is connected (Shopify through
-  its own CLI or connector, a warehouse), read
-  [references/data-sources.md](references/data-sources.md) and work from the
-  connection instead of asking for an export.
+- For Shopify questions, run `scripts/ecom shopify status`, then
+  `scripts/ecom shopify sync --store <domain>` and `scripts/ecom query --store <domain>`.
+  State the sync time. For connecting, resuming or checking Shopify data, or
+  for another source, follow [references/data-sources.md](references/data-sources.md).
 - An order file has one row per order or per line item, with an order id, an
   order date, a customer id or email, and an amount. Column names are matched
   automatically and Shopify order exports are recognised.
@@ -68,9 +69,8 @@ scripts/ecom query orders.csv --period 90d --metrics customers,repeat_customers,
   `last-year`, a calendar period (`2026-03`, `2026-Q1`, `2026`), a trailing
   window (`7d`, `30d`, `90d`, `365d`) or `all`. `--start` and `--end` give an
   exact range.
-- Relative periods are anchored to the last order date in the data, not to
-  today. The output states the range it resolved; repeat that range in the
-  answer.
+- Relative periods use the last date in a file or the current date in the
+  connected Shopify store's time zone. Repeat the range from the output.
 - `--compare` is `prior` (the preceding period, the default), `yoy` (the
   same range a year earlier) or `none`. A period still in progress
   (`this-month`) is compared with the same number of days at the start of the
@@ -96,6 +96,11 @@ script over the file and say that you did. Do not estimate a number you could
 compute.
 
 ## Accuracy guardrails
+
+- **Shopify sync.** Revenue is Shopify Net sales in the store's time zone.
+  Returns and edits count when Shopify records them. Orders and average order
+  value use purchases. With limited history, report the cutoff and qualify
+  older totals and new vs returning customer figures.
 
 - **Comparisons.** When `comparison.available` is false, the earlier window
   is not fully inside the data. Give the period's own figures and say that the

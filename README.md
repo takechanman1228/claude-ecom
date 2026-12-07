@@ -35,7 +35,7 @@ On older versions:
 /plugin install ecommerce-skills@ecommerce-skills
 ```
 
-Put your orders CSV in the project and ask about it. The first question that uses the bundled engine installs its Python libraries into a private environment (`~/.local/share/claude-ecom/`, or `CLAUDE_ECOM_HOME` if set). This can take up to a minute. The plugin requires Claude Code (or Codex, see below) and Python 3.10+ or [uv](https://docs.astral.sh/uv/). The launcher uses uv when available.
+Connect a Shopify store or put an orders CSV in the project and ask about it. The first question that uses the bundled engine installs its Python libraries into a private environment (`~/.local/share/claude-ecom/`, or `CLAUDE_ECOM_HOME` if set). This can take up to a minute. The plugin requires Claude Code (or Codex, see below) and Python 3.10+ or [uv](https://docs.astral.sh/uv/). The launcher uses uv when available.
 
 ## Usage
 
@@ -49,6 +49,33 @@ Ask in plain language, or start with `/ecommerce-skills:ecom`:
 - "How is repeat purchase over the last 90 days?"
 
 The `ecom` skill runs the one computation that answers the question and replies in the conversation, with the period, the revenue definition, the currency, and any gap in the data next to the conclusion it affects. No report file is written.
+
+### Connect Shopify
+
+Install Node 22.12+ and Shopify CLI 4.9.4+ (`npm install -g @shopify/cli@latest`).
+Ask the `ecom` skill to connect your Shopify store and give it your
+`myshopify.com` domain. Approve read access in your browser. The first sync
+can take several minutes and resumes on the next call if it's still running.
+
+Then ask questions such as “How did last month's Net sales compare with the
+previous month?”, “Which products sold most this quarter?” or “Do last
+month's sales and order counts match Shopify's report?”
+
+For the standalone engine, install with `pip install ".[parquet]"` and run:
+
+```bash
+ecom shopify connect --store example-store.myshopify.com
+ecom shopify sync --store example-store.myshopify.com
+ecom query --store example-store.myshopify.com --period last-month
+ecom review --store example-store.myshopify.com
+ecom shopify check --store example-store.myshopify.com
+```
+
+Shopify CLI keeps the authorization. The engine stores order data locally
+under `~/.local/share/claude-ecom/shopify/` (or under `CLAUDE_ECOM_HOME`).
+`ecom shopify status` shows sessions and cache dates. Use
+`ecom shopify forget --store example-store.myshopify.com` to remove the
+local order cache. Shopify's CLI authorization remains available.
 
 ### Full business review
 
@@ -108,7 +135,11 @@ Shopify order exports are recognised as they are: revenue is net sales (Subtotal
 
 In other files, a refund or cancellation recorded as its own document with a negative total (for example `C1001`) counts in revenue but is not an order: it is left out of order, customer, repeat and product figures and reported as `adjustments`.
 
-**Connected data sources.** Without a file, the `ecom` skill can work from a connected store source — Shopify through its own CLI, or a SQL warehouse — using aggregates for simple totals and pulling order rows into a local file when the question needs them ([data-sources.md](skills/ecom/references/data-sources.md)). These routes have not been tested against live accounts yet.
+**Connected data sources.** The Shopify ledger uses Shopify Net sales,
+including returns and edits on the dates Shopify records them. The underlying
+Shopify CLI export and conversion were verified against a live store's
+ShopifyQL sales reports. For other connected sources, see the
+[data source guide](skills/ecom/references/data-sources.md).
 
 ## How It Works
 
@@ -119,7 +150,7 @@ Orders CSV → Python engine → ecom query (JSON)  → agent → answer in the 
 
 Python computes every KPI and runs the health checks. The agent decides what to compute, reads the structured output and writes the explanation; it does not estimate a number the engine can compute.
 
-A change against an earlier period is reported only when that period is inside the data: every day for periods under 100 days, and all but one day per hundred for longer ones (three days for a 365-day window). Otherwise the change is left out and the output says why, instead of turning missing days into a growth rate. The data is taken to run from its first to its last order date; `--data-start` and `--data-end` declare a wider range, and days inside it without orders then count as zero sales.
+A change against an earlier period is reported only when that period is inside the data: every day for periods under 100 days, and all but one day per hundred for longer ones (three days for a 365-day window). Otherwise the change is left out and the output says why, instead of turning missing days into a growth rate. Files cover their first through last order dates by default. Use `--data-start` and `--data-end` when a file also covers days with zero orders. With `--store`, query periods use the store's local calendar and report any days missing from the cache.
 
 ## Codex
 

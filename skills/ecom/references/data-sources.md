@@ -114,46 +114,53 @@ to the engine's. These are the ones connectors get wrong most often:
 
 ## Source notes
 
-The Shopify route (store auth, ShopifyQL, bulk export) was run against a
-live store with Shopify CLI 4.9.4 in December 2026; the SQL warehouse route
-was not. Treat both as where to look, and confirm each step from what the
-tool returns.
-
 ### Shopify
 
-- **Discover.** The Shopify CLI works against a named store after
-  `shopify store auth --store <store-domain> --scopes <scopes>`. If the
-  Shopify skill is installed, follow its ShopifyQL and store-execution
-  guidance, including its documentation search and validation.
-- **Sales overview.** Use ShopifyQL, which aggregates on Shopify's side. A
-  query has the form `FROM … SHOW …` and runs through the Admin GraphQL field
-  `shopifyqlQuery` with `shopify store execute --store <store-domain>
-  --query '…'`, using the `read_reports` scope and no `--allow-mutations`.
-  Look up the schema, metrics and dimensions in Shopify's developer
-  documentation before writing it; a non-empty `parseErrors` means the query
-  is invalid. Shopify reports have their own sales definitions, so name the
-  metric you used.
-- **Order lines to a file.** Query orders with their line items through the
-  Admin GraphQL API, as a bulk operation when it is more than a few pages:
-  `shopify store bulk execute --store <store-domain> --query '…' --watch
-  --output-file orders.jsonl`. The result is JSON Lines; each line item is
-  its own line with a `__parentId` pointing to its order, so a short script
-  joins them and writes the columns above. Take field names from the API
-  reference.
-- **Sales ledger to Parquet.** `ecom shopify convert` uses the bulk order
-  queries shipped with the engine to convert Shopify sales agreements. The
-  ledger counts a cancelled order on its processed date and books its
-  reversal on the cancellation date when Shopify records it then. Other
-  adjustments use their agreement dates. The Shopify orders CSV route
-  leaves cancelled orders out and reports refunds separately from revenue.
-  The ledger warning reports cancelled order counts and remaining net sales
-  for the source file, along with known voided and expired payment counts.
-  Those orders remain included. Exports without `displayFinancialStatus`
-  cannot identify voided or expired payments. [Shopify financial status](https://shopify.dev/docs/api/admin-graphql/2026-10/enums/OrderDisplayFinancialStatus)
-- **History limit.** The `read_orders` scope reaches only orders created in
-  the last 60 days; older orders also need `read_all_orders`. A pull that
-  stops about two months back has probably hit this. Say so, because new vs
-  returning and long comparisons are wrong on such a file.
+The engine uses Shopify CLI to refresh a private local order cache. Only
+aggregates and diagnostic information go into the conversation.
+
+- **First connection.** Get the store's `myshopify.com` domain. Tell the user
+  that Shopify opens the default browser, then run
+  `scripts/ecom shopify connect --store <domain>`. The user approves access
+  to orders, customers and reports in a browser profile signed in to that store.
+  If Shopify CLI prints a manual authorization URL, pass it to the user
+  while connect is waiting. If the shell cannot open a browser and supplies
+  no URL, have the user run the command in their own terminal on the machine
+  that will run the sync.
+- **Refresh.** Run `scripts/ecom shopify status` to find CLI sessions and
+  cached stores. Run `scripts/ecom shopify sync --store <domain>` to refresh
+  a cache older than six hours. The first export can take several minutes.
+  When the result says `running`, tell the user and rerun the same command
+  later. It resumes that export. Use `scripts/ecom query --store <domain>`
+  or `scripts/ecom review --store <domain>` and report the sync time and
+  any warnings. If several stores match, ask which one to use.
+- **History.** A `history_limited` warning means Shopify restricted the
+  export to orders created in the preceding 60 days. The cache can accumulate
+  history across syncs, but later adjustments to older orders can be missing.
+  State the history cutoff and qualify new vs returning customer figures and
+  long comparisons.
+- **Check totals.** Run `scripts/ecom shopify check --store <domain>
+  --month YYYY-MM` to compare Net sales and orders with Shopify's sales
+  report. It defaults to the last closed month in the store's time zone.
+  If sync is unavailable, ShopifyQL via `shopifyqlQuery` can still answer
+  aggregate sales questions when report access is available.
+- **CSV alternative.** Ask for Shopify's orders CSV when a direct connection
+  is unavailable. The CSV route reports refunds separately and excludes
+  cancelled orders. The direct route books purchases on their processed dates
+  and later returns, refunds and edits on the dates Shopify records them.
+  Check the direct route's warnings for cancelled orders that retain sales and
+  for orders with voided or expired payments.
+
+| Error | What to tell the user |
+|---|---|
+| `missing_node`, `node_too_old` | Install Node 22.12 or later and put it on PATH. |
+| `missing_cli`, `cli_too_old` | Install Shopify CLI 4.9.4 or later with `npm install -g @shopify/cli@latest`. |
+| `not_authenticated`, `auth_timeout` | Run connect again and approve in a browser profile signed in to the store. |
+| `missing_scope` | Name the access Shopify refused and ask the store owner to grant it. |
+| `access_denied`, `customer_data_unavailable` | Ask the owner to grant access to the data or connect with an account that has it. |
+| `bulk_failed`, `download_incomplete` | Follow the retry instructions in the error and state the age of any existing cache you use. |
+| `offline` | Use an existing cache if available and state its sync time. |
+| `no_cache` | Run sync to populate the cache. |
 
 ### SQL warehouse
 
