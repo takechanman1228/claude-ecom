@@ -1,0 +1,103 @@
+{
+  "fixture": "33 synthetic order lines. USD is the store currency. Local dates use America/New_York. Blank customer IDs belong to guests.",
+  "definitions": {
+    "revenue": "Sum of purchase and post-order amounts dated inside the window, in the selected currency.",
+    "adjustments": "Sum of post-order amounts on their recorded dates, including refunds and reversals of cancelled purchases.",
+    "orders": "Distinct purchase order IDs inside the window, including guests and orders reversed later.",
+    "aov": "Purchase revenue divided by purchase orders, rounded to the currency's minor unit.",
+    "customers": "Distinct nonblank customer IDs on purchases in the window.",
+    "new_customers": "Purchasing customers whose first observed purchase is inside the window.",
+    "returning_customers": "Purchasing customers whose first observed purchase is before the window.",
+    "new_customer_revenue": "All purchases in the window by new customers, including their second and later orders.",
+    "returning_customer_revenue": "All purchases in the window by returning customers.",
+    "unknown_customer_revenue": "Purchase revenue from orders without a customer ID.",
+    "unknown_customer_orders": "Distinct purchase order IDs in the window without a customer ID.",
+    "repeat_customers": "Identified customers with at least two distinct purchases inside the window.",
+    "repeat_rate": "Repeat customers divided by identified purchasing customers in the same window.",
+    "abc_classes": "Sort SKUs by revenue and classify by the cumulative share before each SKU, using cutoffs of 80% and 95%."
+  },
+  "current": {
+    "january": {
+      "revenue": 1000,
+      "adjustments": 0,
+      "orders": 10,
+      "aov": 100,
+      "customers": 7,
+      "new_customers": 6,
+      "returning_customers": 1,
+      "new_customer_revenue": 680,
+      "returning_customer_revenue": 220,
+      "unknown_customer_revenue": 100,
+      "unknown_customer_orders": 1,
+      "repeat_customers": 2,
+      "repeat_rate": 0.2857
+    },
+    "february": {
+      "revenue": 110,
+      "adjustments": -105,
+      "orders": 3,
+      "aov": 71.67,
+      "customers": 1,
+      "new_customers": 1,
+      "returning_customers": 0,
+      "new_customer_revenue": 25,
+      "returning_customer_revenue": 0,
+      "unknown_customer_revenue": 190,
+      "unknown_customer_orders": 2,
+      "repeat_customers": 0,
+      "repeat_rate": 0
+    },
+    "january_abc_classes": {"A": "A", "B": "B", "C": "C"},
+    "january_abc_sku_revenue": {"A": 850, "B": 100, "C": 50},
+    "late_purchase_local_date": "2025-01-31",
+    "foreign_currency_exclusion": {"currency": "EUR", "rows": 1},
+    "mixed_currency": {
+      "definition": "Reject a combined query and disclose the usable totals separately per currency.",
+      "currencies": {
+        "EUR": {"amount": 45, "orders": 1, "rows": 1},
+        "USD": {"amount": 1200, "orders": 17, "rows": 32}
+      }
+    }
+  },
+  "preferred": {
+    "currency_selection": {
+      "definition": "When a store currency is declared, exclude and disclose other currencies automatically.",
+      "january_revenue": 1000,
+      "excluded": [{"currency": "EUR", "rows": 1}]
+    },
+    "purchase_date": {
+      "definition": "Use the purchase processing date in the store time zone when it is supplied.",
+      "order_id": "prior",
+      "date": "2024-12-14"
+    },
+    "legacy_refund": {
+      "definition": "A later partial refund with the same order ID belongs to its own date and does not change the purchase.",
+      "order_id": "new-first",
+      "february_adjustments": -25
+    },
+    "first_order_split": {
+      "definition": "Report first-order and later-order revenue separately from the customer-level split. Keep guests unidentified.",
+      "first_order_revenue": 535,
+      "later_order_revenue": 365,
+      "unknown_customer_revenue": 100
+    },
+    "low_identity_coverage": {
+      "definition": "Suppress customer behavior rates when less than half of purchase revenue has a customer ID.",
+      "february_repeat_rate": null
+    },
+    "mature_second_purchase": {
+      "definition": "Evaluate time to second purchase using buyers with a year of follow-up. No buyer in this fixture has that history.",
+      "result": "na",
+      "value": null
+    },
+    "customer_concentration": {
+      "definition": "Round the top tenth of identified customers up. Here the top two earn 570 of 1015 in identified purchase revenue.",
+      "top_customer_revenue_share": 0.561576354679803
+    },
+    "small_basket_sample": {
+      "definition": "Withhold cross-sell diagnostics below 200 purchase baskets.",
+      "result": "na",
+      "value": null
+    }
+  }
+}
