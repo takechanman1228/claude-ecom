@@ -476,6 +476,7 @@ def test_download_resumes_across_wait_deadlines(fake_cli, downloads, tmp_path):
 
 
 def test_submission_uses_wait_budget(fake_cli, tmp_path):
+    pytest.importorskip("pyarrow")
     fake_cli(
         execute=[dict(context(), __delay=0.6)],
         **{
