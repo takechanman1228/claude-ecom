@@ -50,6 +50,21 @@ Ask in plain language, or start with `/ecommerce-skills:ecom`:
 
 The `ecom` skill runs the one computation that answers the question and replies in the conversation, with the period, the revenue definition, the currency, and any gap in the data next to the conclusion it affects. No report file is written.
 
+### Customer questions
+
+| Ask | What comes back |
+|---|---|
+| “How are our customers doing?” | Purchasing customers, repeat rate, spend concentration, tiers, and available retention and second-purchase measures. |
+| “How many January buyers returned, and what were they worth after 90 days?” | Purchases by cohort, later-day repeat rates, and observed revenue per buyer at the same customer age. |
+| “How many prior buyers did we keep?” | Kept, new, returned and lost customers, with the dates and identification coverage for both windows. |
+| “When do customers buy again?” | A cumulative repeat curve and return-time percentiles from buyers with equal follow-up. |
+| “Who moved up a tier or stopped buying?” | A tier transition matrix or a local CSV for lapsed high-spend buyers. |
+
+Use `ecom customers --help` for the commands. Each accepts an orders file or
+`--store` for a local Shopify cache. See the
+[customer analytics guide](skills/ecom/references/customers.md) for definitions
+and coverage rules.
+
 ### Connect Shopify
 
 Install Node 22.12+ and Shopify CLI 4.9.4+ (`npm install -g @shopify/cli@latest`).

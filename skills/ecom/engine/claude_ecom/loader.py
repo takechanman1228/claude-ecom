@@ -49,10 +49,11 @@ or says in a load warning what it did, or stops with a ``ValueError``.
 * UTC offsets are dropped, keeping the wall-clock time as written, unless
   ``timezone`` is given; UTC timestamps are flagged.
 * Number separators (``1,234.50`` / ``1.234,50``) are decided per column.
-* In a line-item file every line gets its order's earliest timestamp.
-* ``is_adjustment`` is True on every row of an order id whose amounts sum to
-  less than zero: refund or cancellation documents with their own id (e.g.
-  ``C1001`` in the Online Retail II data). Zero-total orders are orders.
+* Purchase lines in an order share its earliest purchase timestamp.
+  Explicit adjustment rows retain their event timestamps.
+* A generic file can supply ``is_adjustment`` per line. Missing roles are
+  inferred from negative order totals. Zero-total orders count as purchases
+  when no role is supplied.
 """
 
 from __future__ import annotations
@@ -137,6 +138,7 @@ SHOPIFY_PRODUCT_COLUMNS = {
     "Tags": "tags",
     "Variant Inventory Qty": "stock_quantity",
 }
+
 
 GENERIC_ORDER_REQUIRED = {"order_id", "order_date", "amount", "customer_id"}
 GENERIC_PRODUCT_REQUIRED = {"product_id", "name", "price", "category"}
@@ -1656,10 +1658,40 @@ def _unify_order_customers(df: pd.DataFrame, warnings: list[dict]) -> pd.DataFra
     return df.assign(customer_id=customers.transform("first"))
 
 
+def _negative_order_totals(df: pd.DataFrame, codes: np.ndarray) -> pd.Series:
+    totals = df["amount"].groupby(codes, sort=False).transform("sum")
+    return totals.round(6).lt(0)
+
+
+def _validate_adjustments(df: pd.DataFrame, warnings: list[dict], codes: np.ndarray | None = None) -> pd.DataFrame:
+    flags = df["is_adjustment"]
+    if pd.api.types.is_numeric_dtype(flags):
+        missing = flags.isna()
+        is_adjustment = flags.isin((1,))
+        valid = flags.isin((0, 1))
+    else:
+        flags = flags.astype("string").str.strip().str.lower()
+        missing = flags.isna() | flags.eq("")
+        is_adjustment = flags.isin(("true", "yes", "y", "1"))
+        valid = is_adjustment | flags.isin(("false", "no", "n", "0"))
+    if not (valid | missing).all():
+        raise ValueError("is_adjustment must contain true/false, yes/no or 1/0 values.")
+    if missing.any():
+        if codes is None:
+            codes, _ = pd.factorize(df["order_id"])
+        is_adjustment = is_adjustment.where(~missing, _negative_order_totals(df, codes))
+        _add_warning(
+            warnings,
+            "missing_adjustment_flags",
+            f"{int(missing.sum()):,} rows have blank is_adjustment flags. These rows were classified using "
+            "negative order totals.",
+        )
+    return df.assign(is_adjustment=is_adjustment)
+
+
 def _mark_adjustments(df: pd.DataFrame, codes: np.ndarray, warnings: list[dict], currency: str | None) -> pd.DataFrame:
     """Add ``is_adjustment``: True on every row of an order id whose amounts sum to less than zero."""
-    order_total = df["amount"].groupby(codes, sort=False).transform("sum")
-    is_adjustment = (order_total.round(6) < 0).to_numpy()
+    is_adjustment = _negative_order_totals(df, codes).to_numpy()
     df = df.assign(is_adjustment=is_adjustment)
     if is_adjustment.any():
         docs = np.unique(codes[is_adjustment])
@@ -2503,7 +2535,17 @@ def _normalise_generic_orders(
             "unparseable_numbers",
             f"Values that could not be read as numbers were ignored ({detail}).",
         )
-    text_columns = {"order_id", "customer_id", "sku", "product_name", "category", "city", "currency", "order_date"}
+    text_columns = {
+        "order_id",
+        "customer_id",
+        "sku",
+        "product_name",
+        "category",
+        "city",
+        "currency",
+        "order_date",
+        "is_adjustment",
+    }
     df = _restore_types(df, keep=text_columns | set(numbers) | {"amount"})
     # Rows are still aligned with ``raw``; the parsed amount narrows the search cheaply.
     copies = _exact_duplicate_rows(raw, hints=(df["amount"].to_numpy(),))
@@ -2551,7 +2593,9 @@ def _normalise_generic_orders(
     df = df.reset_index(drop=True)
     codes, uniques = pd.factorize(df["order_id"])
     validate_row_types(df)
-    if ROW_TYPE_COLUMN in df:
+    if ROW_TYPE_COLUMN not in df and "is_adjustment" in df:
+        df = _validate_adjustments(df, warnings, codes)
+    if ROW_TYPE_COLUMN in df or "is_adjustment" in df:
         purchase = ~adjustment_mask(df)
         dates = _unify_order_dates(df.loc[purchase], codes[purchase.to_numpy()], warnings)["order_date"]
         df.loc[purchase, "order_date"] = dates
@@ -2584,7 +2628,7 @@ def _normalise_generic_orders(
                 f"Amount column '{amount_source}' may include tax and/or shipping: the file also has "
                 f"{', '.join(repr(c) for c in tax_shipping)}.{hint} Revenue is used as supplied.",
             )
-    if ROW_TYPE_COLUMN not in df:
+    if ROW_TYPE_COLUMN not in df and "is_adjustment" not in df:
         df = _mark_adjustments(df, codes, warnings, currency_hint)
     df, currency = _resolve_currency(df, warnings)
 
@@ -2623,7 +2667,9 @@ def _normalise_tagged_parquet(df: pd.DataFrame, *, declared_currency: str | None
         for warning in attrs.get("load_warnings", [])
         if not (isinstance(warning, dict) and warning.get("type") == "mixed_currency")
     ]
-    if ROW_TYPE_COLUMN not in df and {"order_id", "amount"}.issubset(df.columns):
+    if ROW_TYPE_COLUMN not in df and "is_adjustment" in df:
+        df = _validate_adjustments(df, warnings)
+    elif ROW_TYPE_COLUMN not in df and {"order_id", "amount"}.issubset(df.columns):
         codes, _ = pd.factorize(df["order_id"])
         df = _mark_adjustments(df, codes, warnings, declared_currency or attrs.get("currency"))
     df, code = _resolve_currency(df, warnings)
@@ -2695,7 +2741,6 @@ def load_orders(
     date_format = _check_date_format(date_format)
     timezone = _check_timezone(timezone)
     df = _read_table(path, nrows=nrows)
-    supplied_adjustment = "is_adjustment" in df and ROW_TYPE_COLUMN not in df
     if df.empty:
         header = ", ".join(str(c) for c in list(df.columns)[:8])
         detail = f"only a header line ({header})" if header else "no data"
@@ -2785,12 +2830,6 @@ def load_orders(
 
     attrs = dict(df.attrs)
     warnings = list(attrs.get("load_warnings", []))
-    if supplied_adjustment:
-        _add_warning(
-            warnings,
-            "ignored_is_adjustment",
-            "The supplied is_adjustment column was ignored. The loader derives it from negative order totals.",
-        )
     if selection_warning:
         warnings.insert(0, selection_warning)
         if normalized_parquet and "first_order_date_local" in attrs:

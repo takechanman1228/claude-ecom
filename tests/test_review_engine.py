@@ -798,7 +798,8 @@ class TestUnknownCustomers:
         assert tree["unknown_customer_revenue"] == 300.0
         assert tree["unknown_customer_orders"] == 3
 
-    def test_repeat_revenue_check_ignores_unattributed_revenue(self):
+    @pytest.mark.parametrize("guest_amount", [80.0, 800.0])
+    def test_repeat_revenue_check_requires_half_of_purchase_revenue_identified(self, guest_amount):
         from claude_ecom.metrics import compute_revenue_kpis
 
         df = pd.DataFrame(
@@ -806,17 +807,24 @@ class TestUnknownCustomers:
                 "order_id": ["A", "B", "C", "D"],
                 "customer_id": ["c1", "c1", None, None],
                 "order_date": pd.to_datetime(["2025-01-01", "2025-02-01", "2025-02-02", "2025-02-03"]),
-                "amount": [100.0, 100.0, 300.0, 500.0],
+                "amount": [100.0, 100.0, guest_amount / 2, guest_amount / 2],
             }
         )
         kpis = compute_revenue_kpis(df)
         # c1's second order is the only repeat revenue: 100 of the 200 attributable
         assert kpis["repeat_revenue_share"] == pytest.approx(0.5)
-        assert kpis["unattributed_revenue_share"] == pytest.approx(0.8)
+        assert kpis["unattributed_revenue_share"] == pytest.approx(guest_amount / (200 + guest_amount))
         assert kpis["top10_customer_share"] == pytest.approx(1.0)
-        check = {c["id"]: c for c in build_review_data(df)["health"]["checks"]}["repeat_customer_revenue_share"]
-        assert check["value"] == pytest.approx(0.5)
-        assert "80.0% of revenue has none" in check["message"]
+        checks = _checks_by_id(build_review_data(df))
+        check = checks["repeat_customer_revenue_share"]
+        if guest_amount == 800:
+            assert (check["result"], check["value"]) == ("na", None)
+            assert check["message"] == checks["repeat_purchase_rate"]["message"]
+            assert check["message"] == checks["revenue_concentration_top10"]["message"]
+            assert "Less than half" in check["message"]
+        else:
+            assert (check["result"], check["value"]) == ("pass", pytest.approx(0.5))
+            assert "28.6% of revenue has none" in check["message"]
 
 
 class TestNewVsReturningComparison:
@@ -857,7 +865,11 @@ class TestNewVsReturningComparison:
 
 
 class TestDaysToSecondPurchaseCheck:
-    def test_check_uses_first_to_second_gap(self):
+    @pytest.mark.parametrize(
+        ("history_source", "complete_history"),
+        [("unknown", False), ("cached", True), ("declared", True), ("shopify_export", False)],
+    )
+    def test_check_uses_first_to_second_gap(self, history_source, complete_history):
         # c1: orders on day 0, 10, 100 -> second purchase after 10 days; consecutive gaps average 50.
         df = pd.DataFrame(
             {
@@ -867,10 +879,17 @@ class TestDaysToSecondPurchaseCheck:
                 "amount": 10.0,
             }
         )
-        check = {c["id"]: c for c in build_review_data(df)["health"]["checks"]}["days_to_second_purchase"]
+        if history_source in ("cached", "shopify_export"):
+            df.attrs.update(source_format="shopify_api", read_all_orders=True)
+        if history_source == "cached":
+            df.attrs["last_full_sync"] = "2027-01-01T00:00:00+00:00"
+        declared = True if history_source == "declared" else None
+        review = build_review_data(df, data_end="2026-12-31", complete_history=declared)
+        check = _checks_by_id(review)["days_to_second_purchase"]
         assert check["value"] == 10.0
         assert check["result"] == "pass"
         assert "first to second order" in check["message"]
+        assert ("first observed" in check["message"]) is not complete_history
 
     def test_na_without_second_orders(self):
         df = _flat_orders(40, n_customers=1000)

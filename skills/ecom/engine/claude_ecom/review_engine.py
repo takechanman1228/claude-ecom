@@ -16,6 +16,7 @@ from .checks import (
     build_action_candidates,
     build_top_issues,
 )
+from .customers import CustomerHistory
 from .loader import _fmt_money, currency_decimals, require_single_currency, shopify_historical_status_warning
 from .metrics import (
     ADJUSTMENT_DEFINITION,
@@ -23,6 +24,7 @@ from .metrics import (
     ROW_TYPE_COLUMN,
     adjustment_mask,
     drop_adjustments,
+    identified_purchase_revenue,
     product_revenue_rows,
     validate_row_types,
 )
@@ -913,6 +915,7 @@ def _build_checks(
     orders: pd.DataFrame,
     *,
     data_range: tuple[date, date] | None = None,
+    complete_history: bool = False,
 ) -> list[CheckResult]:
     """Build check results from computed KPIs.
 
@@ -936,20 +939,25 @@ def _build_checks(
     # base is undefined: reported as "na", never as 0%.
     checks.append(_monthly_performance_check(rev_kpis, all_rows, data_range))
 
+    _, identification_reason = identified_purchase_revenue(
+        orders["amount"].sum(), orders.loc[orders["customer_id"].notna(), "amount"].sum()
+    )
+
     # repeat_customer_revenue_share — Repeat Customer Revenue Share
     repeat_share = _to_float(rev_kpis.get("repeat_revenue_share", 0))
     rpr_for_cross_check = _to_float(cohort_kpis.get("repeat_purchase_rate", 0))
     unattributed = _to_float(rev_kpis.get("unattributed_revenue_share", 0.0))
     # Taken over revenue that has a customer id; say how much has none.
     notes = [f"of revenue with a customer id; {unattributed:.1%} of revenue has none"] if unattributed > 0 else []
-    if math.isnan(repeat_share):
+    if math.isnan(repeat_share) or identification_reason:
         checks.append(
             CheckResult(
                 "repeat_customer_revenue_share",
                 "revenue",
                 "critical",
                 "na",
-                "Repeat customer revenue share: not evaluated, no order revenue with a customer id",
+                identification_reason
+                or "Repeat customer revenue share: not evaluated, no order revenue with a customer id",
                 None,
                 0.3,
             )
@@ -974,14 +982,14 @@ def _build_checks(
 
     # revenue_concentration_top10 — Revenue Concentration (Top 10% Customers)
     top10 = _to_float(rev_kpis.get("top10_customer_share", 0))
-    if math.isnan(top10) or rev_kpis.get("total_revenue", 0) == 0:
+    if math.isnan(top10) or identification_reason:
         checks.append(
             CheckResult(
                 "revenue_concentration_top10",
                 "revenue",
                 "medium",
                 "na",
-                "No revenue data for concentration analysis",
+                identification_reason or "Purchase balances must be nonnegative with a positive total.",
                 None,
                 0.6,
             )
@@ -1205,14 +1213,14 @@ def _build_checks(
 
     # ===== Customer checks =====
     rpr = _to_float(cohort_kpis.get("repeat_purchase_rate", 0))
-    if math.isnan(rpr) or not cohort_kpis.get("total_customers", 1):
+    if math.isnan(rpr) or identification_reason or not cohort_kpis.get("total_customers", 1):
         checks.append(
             CheckResult(
                 "repeat_purchase_rate",
                 "customer",
                 "critical",
                 "na",
-                "Repeat purchase rate: not evaluated, no orders with a customer id",
+                identification_reason or "Repeat purchase rate requires identified purchasing customers.",
                 None,
                 0.25,
             )
@@ -1230,9 +1238,11 @@ def _build_checks(
             )
         )
 
-    # First-to-second order gap only; the gap between all consecutive orders
-    # (avg_purchase_interval_days) is a different figure and is not used here.
-    days_to_second = _to_float(cohort_kpis.get("avg_days_to_second_purchase"))
+    timing = {"reason": "Requires 730 days of coverage for acquisition and follow-up."}
+    if data_range and (data_range[1] - data_range[0]).days >= 729:
+        history = CustomerHistory.build(all_rows, *data_range, complete=complete_history, min_customers=1)
+        timing = history.second_order()
+    days_to_second = _to_float(timing.get("median_days_among_returners"))
     if math.isnan(days_to_second):
         checks.append(
             CheckResult(
@@ -1240,19 +1250,21 @@ def _build_checks(
                 "customer",
                 "high",
                 "na",
-                "No customer has a second order; days to 2nd purchase cannot be measured",
+                timing.get("reason") or timing.get("returner_timing_reason"),
                 None,
                 60,
             )
         )
     else:
+        history_note = "" if complete_history else ". First orders are first observed orders in the supplied data."
         checks.append(
             CheckResult(
                 "days_to_second_purchase",
                 "customer",
                 "high",
                 "pass" if days_to_second < 60 else ("watch" if days_to_second < 90 else "fail"),
-                f"Avg days from first to second order: {days_to_second:.0f} (customers with 2+ orders)",
+                f"Median days from first to second order: {days_to_second:.0f} (later-day returners within 365 days)"
+                + history_note,
                 days_to_second,
                 60,
             )
@@ -1418,6 +1430,7 @@ def build_review_data(
     data_start: date | str | None = None,
     data_end: date | str | None = None,
     reference_date: date | None = None,
+    complete_history: bool | None = None,
 ) -> dict:
     """Build the full review.json data structure.
 
@@ -1440,12 +1453,24 @@ def build_review_data(
         would exclude an order in the file.
     reference_date : date, optional
         Default anchor for trailing windows, without extending coverage.
+    complete_history : bool, optional
+        Whether the input includes all purchases from launch. Defaults to
+        the Shopify history metadata when available.
     """
     from .metrics import compute_cohort_kpis, compute_revenue_kpis
 
     # Loader-provided facts about the file (currency, revenue definition, ...).
     # Read before anything can copy the frame and drop them.
     attrs = dict(getattr(orders, "attrs", None) or {})
+    if complete_history is None:
+        complete_history = (
+            attrs.get("source_format") == "shopify_api"
+            and attrs.get("read_all_orders") is True
+            and bool(attrs.get("last_full_sync"))
+        )
+    data_quality = _load_warnings(attrs)
+    if any(w["type"] == "currency_filtered" and w.get("excluded_rows") for w in data_quality):
+        complete_history = False
     validate_row_types(orders)
     require_single_currency(orders)
     ref_date = parse_date_option(ref_date, "--as-of")
@@ -1482,14 +1507,13 @@ def build_review_data(
     # 6. Health checks on all supplied data
     rev_kpis = compute_revenue_kpis(orders)
     cohort_kpis = compute_cohort_kpis(orders)
-    checks = _build_checks(rev_kpis, cohort_kpis, orders, data_range=data_range)
+    checks = _build_checks(rev_kpis, cohort_kpis, orders, data_range=data_range, complete_history=complete_history)
 
     # 6a. Add repeat_purchase_rate to 365d block (computed from all data)
     if "365d" in periods_data:
         periods_data["365d"]["repeat_purchase_rate"] = cohort_kpis.get("repeat_purchase_rate", 0.0)
 
     # 6b. Data quality warnings
-    data_quality: list[dict] = _load_warnings(attrs)
     # Both the first and the last day count: 2025-01-01 to 2025-12-30 is 364 days.
     data_span_days = (data_range[1] - data_range[0]).days + 1 if data_range else 0
     currency = metadata["currency"] if metadata["currency"] not in (None, "mixed") else None

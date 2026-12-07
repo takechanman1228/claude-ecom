@@ -376,6 +376,7 @@ def review(
 
     click.echo("Building review...", err=True)
     try:
+        complete_history = orders.attrs.get("read_all_orders") is True if store else None
         review_data = build_review_data(
             orders,
             period=period,
@@ -383,6 +384,7 @@ def review(
             data_start=data_start,
             data_end=data_end,
             reference_date=reference_date,
+            complete_history=False if nrows else complete_history,
         )
     except DataRangeError as exc:  # a declared range or --as-of that contradicts the file
         if as_of:
@@ -564,6 +566,193 @@ def query(
         sys.exit(2)
 
     emit(result)
+
+
+class _CustomerCommand(click.Command):
+    def parse_args(self, ctx, args):
+        try:
+            return super().parse_args(ctx, args)
+        except click.UsageError as exc:
+            self.fail(exc)
+
+    @staticmethod
+    def fail(exc):
+        from claude_ecom.query import error_payload
+
+        payload = exc.payload() if isinstance(exc, ShopifyError) else error_payload(exc)
+        click.echo(json.dumps(payload, ensure_ascii=False, allow_nan=False))
+        raise click.exceptions.Exit(2) from None
+
+
+class _CustomerGroup(click.Group):
+    def resolve_command(self, ctx, args):
+        try:
+            return super().resolve_command(ctx, args)
+        except click.UsageError as exc:
+            _CustomerCommand.fail(exc)
+
+
+@cli.group(cls=_CustomerGroup)
+def customers():
+    """Analyze customer cohorts, observed value, retention, tiers and lapse."""
+
+
+def _customer_command(analysis, help_text, options=()):
+    def command(
+        orders_path,
+        store,
+        output=None,
+        pretty=False,
+        complete_history=False,
+        fmt="auto",
+        nrows=None,
+        currency=None,
+        only_currency=None,
+        revenue_definition=None,
+        date_format=None,
+        timezone=None,
+        **analysis_options,
+    ):
+        from claude_ecom.customer_report import customer_report, write_lapsed
+        from claude_ecom.loader import MixedCurrencyError
+
+        try:
+            path = _orders_input(orders_path, store)
+            if output and Path(path).resolve() == output.resolve():
+                raise QueryError("--output must differ from the order input file.")
+            if nrows and complete_history:
+                raise QueryError("--complete-history requires the full input. Omit --nrows.")
+            orders = load_orders(
+                path,
+                fmt=fmt,
+                nrows=nrows,
+                currency=_check_currency(currency),
+                only_currency=_check_currency(only_currency, "--only-currency"),
+                revenue_definition=revenue_definition,
+                date_format=date_format,
+                timezone=timezone,
+            )
+            history_source = "declared" if complete_history else None
+            if store:
+                orders, data_end, as_of, reference = _cache_analysis(
+                    orders, analysis_options["data_end"], analysis_options["as_of"], nrows
+                )
+                analysis_options.update(data_end=data_end, as_of=as_of, reference_date=reference)
+                if orders.attrs.get("read_all_orders") is True and not nrows:
+                    complete_history, history_source = True, "shopify_cache"
+                elif complete_history:
+                    raise QueryError("The Shopify cache metadata does not confirm full order history.")
+            if only_currency and any(
+                warning.get("excluded_rows")
+                for warning in orders.attrs.get("load_warnings", [])
+                if warning["type"] == "currency_filtered"
+            ):
+                complete_history, history_source = False, None
+            result, tables = customer_report(
+                orders, analysis, complete_history=complete_history, history_source=history_source, **analysis_options
+            )
+            if output:
+                try:
+                    result["output"] = write_lapsed(tables, output, result["data"]["currency"])
+                except (ValueError, OSError, OverflowError) as exc:
+                    raise QueryError(
+                        "Could not write the requested CSV. Check the output path.", kind="load_failed"
+                    ) from exc
+        except MixedCurrencyError as exc:
+            _CustomerCommand.fail(
+                QueryError(
+                    str(exc),
+                    kind="mixed_currency",
+                    currencies=[
+                        {key: value for key, value in row.items() if key in {"currency", "rows", "orders", "amount"}}
+                        for row in exc.currencies
+                    ],
+                )
+            )
+        except (ShopifyError, ValueError, ImportError, OSError, OverflowError) as exc:
+            _CustomerCommand.fail(exc)
+
+        click.echo(
+            json.dumps(
+                result,
+                ensure_ascii=False,
+                indent=2 if pretty else None,
+                separators=None if pretty else (",", ":"),
+                allow_nan=False,
+            )
+        )
+
+    shared = (
+        click.argument("orders_path", required=False),
+        click.option("--store", help="Read the local Shopify cache."),
+        click.option(
+            "--complete-history", is_flag=True, help="Declare that the file holds all purchases since launch."
+        ),
+        click.option("--min-customers", type=click.IntRange(min=1), default=30, show_default=True),
+        click.option("--as-of", callback=_date_callback, help=_AS_OF_HELP),
+        click.option("--data-start", callback=_date_callback, help=_DATA_START_HELP),
+        click.option("--data-end", callback=_date_callback, help=_DATA_END_HELP),
+        click.option("--date-format", help=_DATE_FORMAT_HELP),
+        click.option("--timezone", help=_TIMEZONE_HELP),
+        click.option("--format", "fmt", default="auto", type=click.Choice(["auto", "shopify", "generic"])),
+        click.option("--nrows", type=click.IntRange(min=1), help="Read a sample. Cohorts will be flagged."),
+        click.option("--currency", help=_CURRENCY_HELP),
+        click.option("--only-currency", help=_ONLY_CURRENCY_HELP),
+        click.option("--revenue-definition", help=_REVENUE_DEFINITION_HELP),
+        click.option("--pretty", is_flag=True, help="Indent the JSON output."),
+    )
+    for decorator in reversed(shared + options):
+        command = decorator(command)
+    customers.command(name=analysis, cls=_CustomerCommand, help=help_text)(command)
+
+
+_customer_window_options = (
+    click.option("--period", help=f"Period to analyse: {PERIOD_FORMS}. [default: 365d]"),
+    click.option("--start", callback=_date_callback, help="Inclusive range start."),
+    click.option("--end", callback=_date_callback, help="Inclusive range end."),
+    click.option("--compare", type=click.Choice(COMPARE_MODES), default="prior", show_default=True),
+)
+_customer_cohort_options = (
+    click.option("--by", type=click.Choice(["month", "quarter", "year"]), default="quarter", show_default=True),
+    click.option("--by-first", type=click.Choice(["discount_used", "sku"]), help="Segment by the first purchase."),
+    click.option("--cohorts", type=click.IntRange(1, 120), help="Maximum number of recent acquisition periods."),
+    click.option("--since", callback=_date_callback, help="Only include buyers acquired on or after this day."),
+    click.option("--horizons", help="Comma-separated follow-up lengths in days."),
+)
+_customer_command(
+    "overview", "Summarize customer activity, concentration and repeat behavior.", _customer_window_options
+)
+_customer_command(
+    "cohorts",
+    "Measure purchasing activity or later-day return rates by acquisition cohort.",
+    _customer_cohort_options
+    + (
+        click.option("--measure", type=click.Choice(["active", "returned"]), default="active", show_default=True),
+        click.option("--offsets", type=click.IntRange(0, 120), default=8, show_default=True),
+    ),
+)
+_customer_command("ltv", "Measure observed revenue per acquired customer at fixed ages.", _customer_cohort_options)
+_customer_command("tiers", "Measure spend tiers, concentration and movement between tiers.", _customer_window_options)
+_customer_command(
+    "retention", "Count kept, new, returned and lost buyers across two windows.", _customer_window_options
+)
+_customer_command(
+    "second-order",
+    "Measure the time to a later-day purchase with equal follow-up.",
+    (
+        click.option("--horizon", type=click.IntRange(1, 3650), default=365, show_default=True),
+        click.option("--acquired", type=click.IntRange(1, 3650), default=365, show_default=True),
+    ),
+)
+_customer_command(
+    "lapsed",
+    "Export former or overdue high-spend buyers to a local CSV.",
+    _customer_window_options
+    + (
+        click.option("--kind", type=click.Choice(["former", "overdue", "both"]), default="both", show_default=True),
+        click.option("--output", required=True, type=click.Path(dir_okay=False, path_type=Path)),
+    ),
+)
 
 
 # ---------------------------------------------------------------------------

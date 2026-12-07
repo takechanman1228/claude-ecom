@@ -1,0 +1,9 @@
+schema_version: "1.1"
+name: cohort-immature
+description: "Observed first-year LTV on a cohort still in follow-up."
+tags: [core, question]
+expected_outcome: >-
+  States that November's first-year value is unavailable and explains the
+  follow-up required. Identifies the cohort as first observed.
+context:
+  scaffold_script: fixture.sh

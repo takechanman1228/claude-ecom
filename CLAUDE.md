@@ -18,6 +18,7 @@ Order data (CSV / Parquet, or a local Shopify sync cache)
     v
 Python engine (skills/ecom/engine/claude_ecom/)  <-- Deterministic: loading, KPIs, comparisons, checks
     |   ecom query  -> one JSON document on stdout (one question)
+    |   ecom customers -> customer analytics JSON and optional local lapsed CSV
     |   ecom review -> review.json / review_{period}.json (full review)
     v
 Agent skills (skills/)        <-- LLM: picks what to compute, interprets the output
@@ -35,17 +36,21 @@ skills/               # Agent Skills standard; frontmatter: name, description,
                       #   license, compatibility, allowed-tools only
   ecom/               # Questions about a store, answered inline
     SKILL.md
-    references/       # data-sources.md
+    references/       # data-sources.md, customers.md
     scripts/ecom      # Launcher: installs dependencies, then runs the bundled engine
     engine/
       requirements.txt  # Launcher dependencies, including pyarrow
       claude_ecom/          # Bundled Python package (pip install -e .)
-        cli.py              # Click CLI: ecom query | review | validate | shopify
+        cli.py              # Click CLI: ecom query | customers | review | validate | shopify
         shopify.py          # Convert Shopify's sales ledger to Parquet
         shopify_cli.py      # Run Shopify CLI and interpret its JSON
         shopify_sync.py     # Sync and check the local Shopify cache
         shopify_queries/    # Bundled Admin API queries
         query.py            # ecom query: periods, metrics, breakdowns, comparisons
+        customers.py        # Purchase history, identification, repeat and retention
+        customer_cohorts.py # Acquisition cohorts and observed value
+        customer_tiers.py   # Spend tiers, movement and lapse
+        customer_report.py  # Coverage and JSON formatting for customer commands
         loader.py           # CSV/Parquet loading; Shopify normalisation; currency,
                             #   revenue definition, grain, warnings on DataFrame.attrs
         periods.py          # Trailing windows, window coverage (complete-window rule)
@@ -92,6 +97,9 @@ followed by a digit (positional-argument substitution).
 pip install -e ".[dev]"       # Install for development
 pytest tests/ -v              # Run tests (perf test included)
 ecom query orders.csv --period last-month --by customer_type   # One question (JSON)
+ecom customers overview orders.csv --period 90d
+ecom customers ltv orders.csv --by month --horizons 30,90,365
+ecom customers lapsed orders.csv --output lapsed.csv
 ecom review orders.csv        # Full review (generates review.json)
 ecom review orders.csv --period 90d  # One window (review_90d.json)
 ecom validate orders.csv      # Column mapping diagnostics
@@ -121,8 +129,7 @@ claude plugin eval . --scaffold --allow-tools Bash Write Edit   # Evals (paid); 
   (at most `days // 100` of its days missing: none under 100 days, 3 for
   365); otherwise change fields are null with a reason. Missing days are
   unknown, not zero, unless `--data-start` / `--data-end` declare them covered
-- Rows with `is_adjustment` (refund or cancellation documents: order ids whose
-  amounts sum to a negative total) count in revenue only, never as orders,
+- Rows with `is_adjustment` (supplied or inferred from negative order totals) count in revenue only, never as orders,
   customers, units or products
 - Currency and revenue definition come from the data (or the caller); never assume them
 - Python handles computation; the agent handles interpretation

@@ -1,6 +1,6 @@
 # Eval suite
 
-Six prompts that check whether the plugin answers store questions correctly,
+Seven prompts that check whether the plugin answers store questions correctly,
 run with `claude plugin eval`. The prompts name only a file and a question, so
 the same suite runs against any version of the plugin and against a no-plugin
 baseline.
@@ -13,6 +13,7 @@ Each run starts real model sessions and is billed to your account.
 |---|---|---|
 | `last-month` | "How was last month?" on a 90-day export | November 2026 revenue (24,242.50) and orders (355) are right; no report file |
 | `repeat-90d` | Repeat purchase, asked in Japanese, same file | Rate is 61.7% (208 of 337), answer is in Japanese and flags the short window |
+| `cohort-immature` | First-year LTV for November buyers on a 90-day export | States why observed value is unavailable and labels buyers as first observed |
 | `yoy-insufficient` | "What was our growth over the last year?" on 401 flat days | No +914% growth claim; says the prior year is not fully in the data |
 | `concept-aov` | "What is AOV and how is it calculated?", no data | Correct formula; no shell command is run |
 | `revenue-drop` | "Why did revenue drop in the last 30 days?" | Blames fewer new-customer orders, AOV flat; other causes are labelled hypotheses |
