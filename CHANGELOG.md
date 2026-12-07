@@ -23,7 +23,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   who return within 365 days, for an acquisition window with full follow-up.
 - Generic files can supply `is_adjustment` explicitly. Adjustment rows keep
   their recorded dates, including when they share a purchase order ID.
-  Files without roles still infer adjustments from negative order totals.
+  Missing flags use the same negative-order-total inference as files
+  without roles. Partly blank columns trigger a warning. Parquet flags
+  can use numeric 0 and 1.
+- Cohort value is withheld when identification is too low. Activity counts
+  require a complete calendar period.
+- Reviews also withhold the later-order revenue share below 50% identified
+  purchase revenue and label first orders as first observed in the timing
+  check when complete history is unconfirmed.
+- Customer commands show loader error details and the Shopify order status
+  warning from the cache.
 
 ## [0.4.1] — 2026-12-06
 

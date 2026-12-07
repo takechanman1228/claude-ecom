@@ -17,8 +17,9 @@ local Shopify cache. Each command prints one JSON document. Read `data`,
 ## Follow-up, identification and history
 
 - A cohort's fixed-day values include ages 0 through horizon minus one,
-  counting the first purchase day as zero. A cohort's horizon is `null`
-  until `matures_on`. Compare like horizons. `second-order` measures later-day
+  counting the first purchase day as zero. A `null` cell with a `matures_on`
+  date is not yet observable. A zero is a measured result.
+  Compare like horizons. `second-order` measures later-day
   gaps through the named day, inclusive. Its returner median describes
   buyers who returned within the horizon.
 - `first_seen_only` means the file may start after some customers made their
@@ -27,13 +28,16 @@ local Shopify cache. Each command prints one JSON document. Read `data`,
   `--complete-history` only when the user confirms the file covers every
   purchase from launch. A full-history Shopify cache declares its own
   coverage and ends on the last complete day before sync.
-- Skip comparisons involving `small`, `partial_acquisition` or
-  `first_seen_only` cohorts. `--min-customers` defaults to 30.
+- Compare only rows where `comparable` is true. This excludes small,
+  partial, first-seen-only and low-identification cohorts.
+  `--min-customers` defaults to 30.
   `ltv` also pools eligible individual buyers by horizon when acquisition
   history is complete. Each pooled horizon can have a different denominator.
 - Guests contribute purchase revenue to the identification check. The engine
   leaves their orders unassigned. When less than half of purchase revenue
-  has a customer ID, customer rates are unavailable for that data.
+  has a customer ID, customer rates are unavailable for that data. When
+  this applies to a cohort's acquisition period, its first-order value
+  and fixed-age mean and median values are also unavailable.
 - Purchase activity comes from purchases alone. Refunds and other adjustments
   affect amounts on their recorded dates. Repeat within a selected period
   counts distinct purchase orders, including same-day orders. Returning within

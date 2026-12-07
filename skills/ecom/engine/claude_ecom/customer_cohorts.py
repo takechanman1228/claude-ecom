@@ -88,8 +88,7 @@ def cohort_analysis(history, *, by, by_first, measure, horizons, limit, since, o
                 target = period + offset
                 end = target.end_time.date()
                 covered = target.start_time.date() >= history.start and end <= history.end
-                observed = target.start_time.date() <= history.end
-                size = int(active.get((code, offset), 0)) if observed else None
+                size = int(active.get((code, offset), 0)) if covered else None
                 row["active_customers"].append(size)
                 _, activity_reason = coverage.get(target, (None, None))
                 cell_reason = reason or activity_reason
@@ -103,18 +102,23 @@ def cohort_analysis(history, *, by, by_first, measure, horizons, limit, since, o
         else:
             row.update(returned_rate={}, matures_on={})
             if measure == "value":
-                row.update(first_order_value=first_values[code], value_per_customer={}, median_value={})
+                row.update(
+                    first_order_value=first_values[code] if reason is None else None,
+                    value_per_customer={},
+                    median_value={},
+                )
             for horizon in horizons:
                 key = str(horizon)
                 maturity = hi + timedelta(days=horizon - 1)
                 mature = maturity <= history.end
                 if not mature:
                     row["matures_on"][key] = maturity
-                row["returned_rate"][key] = returned[horizon][code] / n if mature and reason is None else None
+                observable = mature and reason is None
+                row["returned_rate"][key] = returned[horizon][code] / n if observable else None
                 if measure == "value":
                     value = values[horizon].loc[code]
-                    row["value_per_customer"][key] = value["mean"] if mature else None
-                    row["median_value"][key] = value["median"] if mature else None
+                    row["value_per_customer"][key] = value["mean"] if observable else None
+                    row["median_value"][key] = value["median"] if observable else None
         rows.append(row)
     rows.sort(key=lambda row: (row["cohort"], (row.get("segment") or "")), reverse=True)
     return {

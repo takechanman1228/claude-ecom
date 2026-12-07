@@ -3,6 +3,7 @@
 import csv
 import json
 import stat
+from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -10,6 +11,7 @@ from click.testing import CliRunner
 
 from claude_ecom.cli import cli
 from claude_ecom.customer_report import customer_report
+from claude_ecom.loader import load_orders
 from claude_ecom.query import run_query
 
 
@@ -77,12 +79,38 @@ def test_cohort_comparisons_require_clean_complete_large_cohorts(acquisition):
 
 
 def test_active_cells_gate_partial_periods(acquisition):
-    data = report(acquisition, "cohorts", by="month", offsets=2, data_end="2025-03-15")
+    march = frame([("march", "2025-03-10", "buyer-a", 20, PURCHASE)])
+    orders = pd.concat([acquisition, march], ignore_index=True)
+    data = report(orders, "cohorts", by="month", offsets=3, data_end="2025-03-15")
     feb, jan = data["cohorts"]["rows"]
-    assert jan["active_rate"] == [1, 0, None]
-    assert jan["active_customers"] == [2, 0, 0]
-    assert feb["active_rate"] == [1, None, None]
-    assert feb["active_customers"] == [2, 0, None]
+    assert jan["active_rate"] == [1, 0, None, None]
+    assert jan["active_customers"] == [2, 0, None, None]
+    assert jan["matures_on"]["2"] == "2025-03-31"
+    assert feb["active_rate"] == [1, None, None, None]
+    assert feb["active_customers"] == [2, None, None, None]
+
+
+def test_low_identification_in_acquisition_month_withholds_ltv_and_return_rate():
+    orders = frame(
+        [
+            ("a", "2025-01-01", "buyer", 29, PURCHASE),
+            ("g", "2025-01-02", None, 71, PURCHASE),
+            ("b", "2025-02-04", "buyer", 150, PURCHASE),
+        ]
+    )
+    result = report(
+        orders, "ltv", by="month", horizons="30", complete_history=True, min_customers=1, data_end="2025-03-01"
+    )
+    assert result["customers"]["identified_revenue_share"] == 0.716
+    (jan,) = result["cohorts"]["rows"]
+    assert jan["identified_revenue_share"] == 0.29
+    assert "Less than half" in jan["reason"]
+    assert jan["comparable"] is False
+    assert jan["matures_on"] == {}  # January's horizon is fully covered.
+    assert jan["returned_rate"] == {"30": None}
+    assert jan["first_order_value"] is None
+    assert jan["value_per_customer"] == {"30": None}
+    assert jan["median_value"] == {"30": None}
 
 
 def test_sku_and_discount_cuts_use_first_order_lines(acquisition):
@@ -262,6 +290,76 @@ def test_generic_explicit_adjustment_preserves_its_date_and_does_not_repeat(tmp_
     assert row["returned_rate"] == {"10": 0, "30": 0}
 
 
+def test_blank_adjustments_infer_refunds_by_order_total(tmp_path):
+    source = tmp_path / "adjustments.csv"
+    source.write_text(
+        "order_id,order_date,customer_id,amount,is_adjustment\n"
+        "o1,2025-01-01,buyer-a,100,\n"
+        "r1,2025-01-20,buyer-a,-110,\n"
+        "r1,2025-01-20,buyer-a,10, \n"
+        "o2,2025-01-22,buyer-b,50,false\n"
+        "o3,2025-01-25,buyer-c,50,\n"
+    )
+    data = load_orders(source)
+    assert data["is_adjustment"].tolist() == [False, True, True, False, False]
+    result = run_query(data, period="all", metrics="orders,repeat_rate,adjustments", compare="none")
+    assert result["metrics"] == {"orders": 3, "repeat_rate": 0, "adjustments": -100}
+    diagnostic = next(w["message"] for w in result["warnings"] if w["type"] == "missing_adjustment_flags")
+    assert "4" in diagnostic and "negative order totals" in diagnostic
+    response = CliRunner().invoke(cli, ["customers", "overview", str(source), "--period", "all"])
+    assert response.exit_code == 0
+    assert diagnostic in response.stdout
+    assert "buyer-a" not in response.stdout
+
+
+@pytest.mark.parametrize("tagged", [False, True])
+def test_nullable_numeric_adjustment_flags_in_parquet(tmp_path, tagged):
+    pa = pytest.importorskip("pyarrow")
+    pq = pytest.importorskip("pyarrow.parquet")
+    from claude_ecom.shopify import META_KEY
+
+    source = tmp_path / "adjustments.parquet"
+    data = frame(
+        [
+            ("o1", "2025-01-01", "buyer-a", 100, PURCHASE),
+            ("r1", "2025-01-20", "buyer-a", -100, ADJUSTMENT),
+            ("o2", "2025-01-21", "buyer-b", -10, PURCHASE),
+            ("r2", "2025-01-22", "buyer-b", 5, ADJUSTMENT),
+        ]
+    ).drop(columns="row_type")
+    data["is_adjustment"] = [-0.0, None, 0.0, 1.0]
+    if tagged:
+        table = pa.Table.from_pandas(data).replace_schema_metadata({META_KEY: b'{"source_format":"generic"}'})
+        pq.write_table(table, source)
+    else:
+        data.to_parquet(source)
+
+    loaded = load_orders(source)
+    assert loaded["is_adjustment"].tolist() == [False, True, False, True]
+
+
+def test_customers_surfaces_loader_error_without_customer_id(tmp_path):
+    source = tmp_path / "invalid.csv"
+    source.write_text(
+        "order_id,order_date,customer_id,amount,is_adjustment\n"
+        "o1,2025-01-01,buyer@example.invalid,100,buyer@example.invalid\n"
+    )
+    runner = CliRunner()
+    query = runner.invoke(cli, ["query", str(source)])
+    customers = runner.invoke(cli, ["customers", "overview", str(source)])
+    assert query.exit_code == customers.exit_code == 2
+    assert json.loads(customers.stdout) == json.loads(query.stdout)
+    assert "is_adjustment must contain" in customers.stdout
+    assert "buyer@example.invalid" not in customers.stdout
+
+
+def test_customer_skill_guidance_uses_comparability_and_maturity():
+    reference = Path(__file__).resolve().parents[2] / "skills/ecom/references/customers.md"
+    guidance = " ".join(reference.read_text().split())
+    assert "Compare only rows where `comparable` is true" in guidance
+    assert "A `null` cell with a `matures_on` date is not yet observable" in guidance
+
+
 @pytest.mark.parametrize(
     "arguments",
     [
@@ -300,8 +398,13 @@ def test_customer_store_cache_excludes_sync_day_and_reports_history(tmp_path, mo
     monkeypatch.setattr(shopify_sync, "_root", lambda: tmp_path)
     cache = tmp_path / "synthetic.myshopify.com" / "orders.parquet"
     cache.parent.mkdir()
+    status_warning = {
+        "type": "shopify_order_status",
+        "message": "The source ledger has 1 cancelled order(s). Financial status identifies 1 voided order.",
+    }
     metadata = {
         "source_format": "shopify_api",
+        "load_warnings": [status_warning],
         "schema_version": 1,
         "timezone": "America/New_York",
         "currency": "USD",
@@ -318,6 +421,11 @@ def test_customer_store_cache_excludes_sync_day_and_reports_history(tmp_path, mo
     assert output["customers"]["customers"] == 1
     assert output["customers"]["history"]["complete_history"] is full
     assert output["cohorts"]["rows"][0]["first_seen_only"] is not full
+    query = CliRunner().invoke(cli, ["query", "--store", "synthetic"])
+    assert query.exit_code == 0
+    assert status_warning in json.loads(query.stdout)["warnings"]
+    assert status_warning in output["warnings"]
+    assert "c1" not in result.stdout
 
 
 def test_adjustment_only_rows_produce_no_customers_or_rates():

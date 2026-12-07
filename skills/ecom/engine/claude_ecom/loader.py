@@ -51,9 +51,9 @@ or says in a load warning what it did, or stops with a ``ValueError``.
 * Number separators (``1,234.50`` / ``1.234,50``) are decided per column.
 * Purchase lines in an order share its earliest purchase timestamp.
   Explicit adjustment rows retain their event timestamps.
-* A generic file can supply ``is_adjustment`` per line. Without explicit row
-  roles, adjustments are inferred from negative order totals. Zero-total
-  orders count as purchases when no role is supplied.
+* A generic file can supply ``is_adjustment`` per line. Missing roles are
+  inferred from negative order totals. Zero-total orders count as purchases
+  when no role is supplied.
 """
 
 from __future__ import annotations
@@ -1658,17 +1658,40 @@ def _unify_order_customers(df: pd.DataFrame, warnings: list[dict]) -> pd.DataFra
     return df.assign(customer_id=customers.transform("first"))
 
 
-def _validate_adjustments(df):
-    flags = df["is_adjustment"].astype("string").str.strip().str.lower()
-    if not flags.dropna().isin(("", "true", "false", "yes", "no", "y", "n", "0", "1")).all():
+def _negative_order_totals(df: pd.DataFrame, codes: np.ndarray) -> pd.Series:
+    totals = df["amount"].groupby(codes, sort=False).transform("sum")
+    return totals.round(6).lt(0)
+
+
+def _validate_adjustments(df: pd.DataFrame, warnings: list[dict], codes: np.ndarray | None = None) -> pd.DataFrame:
+    flags = df["is_adjustment"]
+    if pd.api.types.is_numeric_dtype(flags):
+        missing = flags.isna()
+        is_adjustment = flags.isin((1,))
+        valid = flags.isin((0, 1))
+    else:
+        flags = flags.astype("string").str.strip().str.lower()
+        missing = flags.isna() | flags.eq("")
+        is_adjustment = flags.isin(("true", "yes", "y", "1"))
+        valid = is_adjustment | flags.isin(("false", "no", "n", "0"))
+    if not (valid | missing).all():
         raise ValueError("is_adjustment must contain true/false, yes/no or 1/0 values.")
-    return df.assign(is_adjustment=flags.isin(("true", "yes", "y", "1")))
+    if missing.any():
+        if codes is None:
+            codes, _ = pd.factorize(df["order_id"])
+        is_adjustment = is_adjustment.where(~missing, _negative_order_totals(df, codes))
+        _add_warning(
+            warnings,
+            "missing_adjustment_flags",
+            f"{int(missing.sum()):,} rows have blank is_adjustment flags. These rows were classified using "
+            "negative order totals.",
+        )
+    return df.assign(is_adjustment=is_adjustment)
 
 
 def _mark_adjustments(df: pd.DataFrame, codes: np.ndarray, warnings: list[dict], currency: str | None) -> pd.DataFrame:
     """Add ``is_adjustment``: True on every row of an order id whose amounts sum to less than zero."""
-    order_total = df["amount"].groupby(codes, sort=False).transform("sum")
-    is_adjustment = (order_total.round(6) < 0).to_numpy()
+    is_adjustment = _negative_order_totals(df, codes).to_numpy()
     df = df.assign(is_adjustment=is_adjustment)
     if is_adjustment.any():
         docs = np.unique(codes[is_adjustment])
@@ -2571,7 +2594,7 @@ def _normalise_generic_orders(
     codes, uniques = pd.factorize(df["order_id"])
     validate_row_types(df)
     if ROW_TYPE_COLUMN not in df and "is_adjustment" in df:
-        df = _validate_adjustments(df)
+        df = _validate_adjustments(df, warnings, codes)
     if ROW_TYPE_COLUMN in df or "is_adjustment" in df:
         purchase = ~adjustment_mask(df)
         dates = _unify_order_dates(df.loc[purchase], codes[purchase.to_numpy()], warnings)["order_date"]
@@ -2645,7 +2668,7 @@ def _normalise_tagged_parquet(df: pd.DataFrame, *, declared_currency: str | None
         if not (isinstance(warning, dict) and warning.get("type") == "mixed_currency")
     ]
     if ROW_TYPE_COLUMN not in df and "is_adjustment" in df:
-        df = _validate_adjustments(df)
+        df = _validate_adjustments(df, warnings)
     elif ROW_TYPE_COLUMN not in df and {"order_id", "amount"}.issubset(df.columns):
         codes, _ = pd.factorize(df["order_id"])
         df = _mark_adjustments(df, codes, warnings, declared_currency or attrs.get("currency"))

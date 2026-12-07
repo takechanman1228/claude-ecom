@@ -95,10 +95,12 @@ def _safe_load_warnings(orders):
         kind = warning["type"]
         if kind in {
             "shopify_complete_days",
+            "shopify_order_status",
             "history_limited",
             "history_dropped",
             "currency_filtered",
             "missing_customer_id",
+            "missing_adjustment_flags",
             "negative_amounts",
             "duplicate_rows",
         }:

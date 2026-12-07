@@ -376,6 +376,7 @@ def review(
 
     click.echo("Building review...", err=True)
     try:
+        complete_history = orders.attrs.get("read_all_orders") is True if store else None
         review_data = build_review_data(
             orders,
             period=period,
@@ -383,6 +384,7 @@ def review(
             data_start=data_start,
             data_end=data_end,
             reference_date=reference_date,
+            complete_history=False if nrows else complete_history,
         )
     except DataRangeError as exc:  # a declared range or --as-of that contradicts the file
         if as_of:
@@ -650,7 +652,12 @@ def _customer_command(analysis, help_text, options=()):
                 orders, analysis, complete_history=complete_history, history_source=history_source, **analysis_options
             )
             if output:
-                result["output"] = write_lapsed(tables, output, result["data"]["currency"])
+                try:
+                    result["output"] = write_lapsed(tables, output, result["data"]["currency"])
+                except (ValueError, OSError, OverflowError) as exc:
+                    raise QueryError(
+                        "Could not write the requested CSV. Check the output path.", kind="load_failed"
+                    ) from exc
         except MixedCurrencyError as exc:
             _CustomerCommand.fail(
                 QueryError(
@@ -662,19 +669,8 @@ def _customer_command(analysis, help_text, options=()):
                     ],
                 )
             )
-        except (ShopifyError, QueryError, DataRangeError, FileNotFoundError) as exc:
+        except (ShopifyError, ValueError, ImportError, OSError, OverflowError) as exc:
             _CustomerCommand.fail(exc)
-        except (ValueError, ImportError, OSError, OverflowError) as exc:
-            # Loader and CSV writer exceptions can include raw source values.
-            reason = (
-                str(exc)
-                if isinstance(exc, ImportError)
-                else (
-                    "Could not read the order data or write the requested CSV. "
-                    "Check the file, column mapping and paths."
-                )
-            )
-            _CustomerCommand.fail(QueryError(reason, kind="load_failed"))
 
         click.echo(
             json.dumps(
