@@ -114,8 +114,9 @@ to the engine's. These are the ones connectors get wrong most often:
 
 ## Source notes
 
-None of these routes was run against a live account when this file was
-written. Treat them as where to look, and confirm each step from what the
+The Shopify route (store auth, ShopifyQL, bulk export) was run against a
+live store with Shopify CLI 4.9.4 in December 2026; the SQL warehouse route
+was not. Treat both as where to look, and confirm each step from what the
 tool returns.
 
 ### Shopify
