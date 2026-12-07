@@ -126,7 +126,10 @@ def connect(store, notify):
     store = store_domain(store)
     check_versions()
 
-    notify("Shopify is opening your browser. Approve access in a profile signed in to this store.")
+    notify(
+        "Shopify is opening your browser. Approve access in a profile signed in to this store. "
+        "If the page opens in another profile, copy its address into the right one within about five minutes."
+    )
     with _locked(store) as folder:
         try:
             authorize(store, SCOPES, notify)

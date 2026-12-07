@@ -133,27 +133,33 @@ def _failure(diagnostic: str, default: str):
     return ShopifyError(default, "Check your Shopify CLI and store access, then retry.")
 
 
+def _result(stdout: str):
+    """Return the command's result object from its ``--json`` output.
+
+    The CLI prints one-line JSON events first and then the result, which is
+    pretty-printed over several lines. A line of that block can be valid JSON
+    by itself (a string or number in a list), so the block is parsed whole.
+    """
+    lines = stdout.splitlines()
+    decoder = json.JSONDecoder()
+    for index, line in enumerate(lines):
+        if not line.startswith("{"):
+            continue
+        try:
+            payload, _ = decoder.raw_decode("\n".join(lines[index:]))
+        except ValueError:
+            continue
+        if isinstance(payload, dict) and payload.get("type") not in {"progress", "diagnostic"}:
+            return payload
+    return None
+
+
 def call(*args, on_event=None, timeout=30, default="cli_failed"):
     argv = ["shopify", "store", *args, "--json"]
     if on_event is None:
         argv.append("--no-input")
     result = _run(argv, timeout, on_event)
-    records = []
-    for line in result.stdout.splitlines():
-        try:
-            records.append(json.loads(line))
-        except ValueError:
-            continue
-    # Some CLI versions emit pretty-printed JSON when there are no events.
-    if not records:
-        try:
-            records.append(json.loads(result.stdout))
-        except ValueError:
-            pass
-    payload = None
-    for record in records:
-        if isinstance(record, dict) and record.get("type") not in {"progress", "diagnostic"}:
-            payload = record
+    payload = _result(result.stdout)
     if result.returncode or (payload and (payload.get("error") or payload.get("errors"))):
         raise _failure(result.stdout + "\n" + result.stderr, default)
     if payload is None:

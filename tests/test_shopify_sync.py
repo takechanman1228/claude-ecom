@@ -52,7 +52,8 @@ script.write_text(json.dumps(responses))
 print(json.dumps({"type": "progress", "status": "started", "operation": command}))
 for event in reply.pop("__events", []):
     print(json.dumps(event), flush=True)
-print(json.dumps(reply))
+# The real CLI pretty-prints its result over several lines after the one-line events.
+print(json.dumps(reply, indent=2))
 if "error" in reply:
     print("A diagnostic for the fake CLI", file=sys.stderr)
     sys.exit(1)
