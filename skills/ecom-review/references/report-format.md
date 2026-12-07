@@ -36,10 +36,12 @@ Prioritize a few concrete actions supported by the findings. Give a time
 horizon and success metric for each, plus any metric the action should
 protect. When a hypothesis depends on external data, identify the evidence
 needed to verify it. Engine action candidates are starting points for
-investigation. Use measured amounts and report the scope they describe.
+investigation. Use measured amounts and report the scope they describe. Do
+not estimate the revenue a fix would recover.
 
 ## Data notes
 
 Give the data dates, currency, revenue basis, input grain and any relevant
-warnings. Name unavailable measurements and their reasons. Describe how
+warnings. If `metadata.currency` is null, say the currency is not specified
+and use no currency symbol. Name unavailable measurements and their reasons. Describe how
 the source handles refunds and cancellations when material.

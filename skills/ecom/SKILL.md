@@ -46,14 +46,17 @@ default. `this-month` compares the same number of elapsed days. Use
 - Give the period, currency, revenue definition and relevant warnings from
   the output. For `comparison.available: false`, give the current figures and
   the stated reason. Use `comparison.per_day_change` for unequal calendar months.
-- Report the stated coverage. Use `--data-start` and `--data-end` for days
-  confirmed covered by the export, including days with zero sales.
+- Report the stated coverage. Pass `--data-start`, `--data-end`, `--currency`
+  or `--revenue-definition` only when the user confirms the fact, never on a
+  guess or to make an unavailable comparison appear.
 - Use `--only-currency CODE` for a mixed-currency export. Pass `--currency`,
   `--revenue-definition`, `--date-format` and `--timezone` when the basis is
   known. Ask about an ambiguous date format before interpreting the dates.
 - New customers first appear in the supplied history during the selected
-  window. Compare repeat rates over equal observation windows. Read the
-  loader warnings for refunds and cancellations.
+  window. Compare repeat rates over equal observation windows. For a short
+  export, say how many days it covers: recent customers have had less time to
+  repeat, and earlier customers look new. Read the loader warnings for
+  refunds and cancellations.
 
 Answer in the conversation in the user's language. Give the figures that
 answer the question, with each relevant coverage or measurement gap beside

@@ -1,7 +1,8 @@
 # Health checks
 
 The engine evaluates up to 16 checks once over the supplied data range.
-Use each check's `result`, `message`, and `threshold` from `health.checks`.
+Use each check's `result`, `message`, and `threshold` from `health.checks`
+(for `monthly_performance_trend` the thresholds are under `components`).
 The engine is the source of the thresholds. A check may be absent when an
 optional input is missing. An `na` result carries its reason.
 

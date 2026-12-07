@@ -95,7 +95,8 @@ original purchases and books later activity when recorded.
   (`revenue_per_day`, `orders_per_day`, `aov`). It uses the latest adjacent
   complete calendar months and skips a partial latest month.
 - `health.top_issues` lists up to ten, sorted by fail before watch, then
-  descending observed amount when available, then check ID. A measured
+  severity, then descending observed amount when available, then check ID.
+  An issue from a check with components names its worst one in `component`. A measured
   currency figure is labelled by `amount_definition` beside
   `measured_amount`. Checks without a measured amount omit both fields.
 - `health.clusters` groups themes with two or more flagged checks. Each

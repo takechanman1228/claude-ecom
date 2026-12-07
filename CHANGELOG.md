@@ -18,7 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Removed estimated annual impact from reviews. The estimates applied fixed
   percentages of revenue to severity or assumed discount recovery without
   measuring it. Review JSON `version` is now `0.4.1`. Top issues list fail
-  before watch, then the largest directly observed amounts where available,
+  before watch, then by severity, then the largest directly observed amounts where available,
   then check ID. Revenue driver contributions remain available.
 
 ## [0.4.0] — 2026-12-06

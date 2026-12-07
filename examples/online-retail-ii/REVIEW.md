@@ -84,7 +84,7 @@ Revenue $9.37M (YoY: -1.7%)
 
 **What is:** New customer count dropped 57.8% YoY, with new customer revenue share falling to 15.5%.
 
-**Why it matters:** Despite an exceptionally strong retention engine (75.4% repeat rate, 5-day median time to second purchase, 45.9% Champions+Loyal segment share), the business cannot sustain indefinitely on existing customers alone. The +345% returning customer growth reflects the cumulative base of prior acquisitions, not new inflow. Without replenishment, the returning customer pool will plateau and eventually contract.
+**Why it matters:** Despite an exceptionally strong retention engine (75.4% repeat rate, 5-day median time to second purchase), the business cannot sustain indefinitely on existing customers alone. The +345% returning customer growth reflects the cumulative base of prior acquisitions, not new inflow. Without replenishment, the returning customer pool will plateau and eventually contract.
 
 **What to do:** Diagnose which acquisition channels deteriorated and reallocate budget to rebuild new customer volume toward at least 25% revenue share.
 
@@ -118,7 +118,7 @@ Revenue $9.37M (YoY: -1.7%)
 **This Month**
 
 2. **Set free-shipping threshold at $200 to capture AOV lift**
-   Why: Health check identified 5.7% AOV lift potential, worth an estimated $289K annually
+   Why: Orders just below the proposed threshold sit a small gap away from it
    When: By end of March
    Success metric: AOV increases 3%+ within 60 days of implementation
 

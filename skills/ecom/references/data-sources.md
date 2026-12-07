@@ -6,11 +6,16 @@ repeat purchase, baskets, and a review, export order lines with history
 before the period. Ask for an order export if no connected source can
 supply the data. Pass a local file path to the engine.
 
+A store, a payment processor, an accounting system and a marketplace often
+record the same sales: report one of them or each separately, never their
+sum. Write rows from a connector to a file and run the engine on it; read
+order rows into the conversation only for small pulls.
+
 | CSV or Parquet column | Meaning |
 | --- | --- |
 | `order_id`, `order_date` | Order identifier and dated activity. The ID repeats across lines. |
 | `customer_id` | Stable identifier or email, blank for unidentified buyers. |
-| `amount` | Amount of this row after discounts. State the basis if it includes tax or shipping. |
+| `amount` | Amount of this row after discounts. In a line-item file it is the line's amount, not the order total repeated on every line. State the basis if it includes tax or shipping. |
 | `quantity`, `discount`, `cost` | Per-line inputs for units, discounts and margins. Missing purchase quantity in sale files can make unit figures unavailable. |
 | `sku`, `product_name`, `category` | Keys for product and category breakdowns. |
 | `currency` | ISO code. A mixed file requires `--only-currency CODE`. |

@@ -29,13 +29,25 @@ class CheckResult:
         }
 
 
+_SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+_RESULT_ORDER = {"fail": 0, "watch": 1, "pass": 2, "na": 3}
+
+
+def _worst_component(check: CheckResult) -> str | None:
+    """Name of the component with the worst result (first one on a tie)."""
+    if not check.components:
+        return None
+    return min(check.components, key=lambda name: _RESULT_ORDER.get(check.components[name]["result"], 9))
+
+
 def build_top_issues(checks: list[CheckResult], max_issues: int = 10, *, decimals: int = 2) -> list[dict]:
-    """Rank failures before watches, then by measured amount and check ID."""
+    """Rank failures before watches, then by severity, measured amount and check ID."""
     flagged = (check for check in checks if check.result in ("fail", "watch"))
     ranked = sorted(
         flagged,
         key=lambda check: (
             check.result != "fail",
+            _SEVERITY_ORDER.get(check.severity.lower(), 9),
             check.measured_amount is None,
             -(check.measured_amount or 0),
             check.check_id,
@@ -48,6 +60,7 @@ def build_top_issues(checks: list[CheckResult], max_issues: int = 10, *, decimal
             "severity": check.severity,
             "result": check.result,
             "message": check.message,
+            **({"component": _worst_component(check)} if check.components else {}),
             **check.measured_figure(decimals),
         }
         for check in ranked[:max_issues]
@@ -82,6 +95,12 @@ _ACTION_TEMPLATES: dict[str, str] = {
 }
 
 
+# A check with components takes its action from the component that is worst.
+_COMPONENT_ACTIONS: dict[tuple[str, str], str] = {
+    ("monthly_performance_trend", "aov"): "Analyze category mix shift and review promotional calendar",
+}
+
+
 def build_action_candidates(top_issues: list[dict], max_actions: int = 10) -> list[dict]:
     """Build action candidates from top issues with severity-based timelines.
 
@@ -96,7 +115,9 @@ def build_action_candidates(top_issues: list[dict], max_actions: int = 10) -> li
         if cid in seen_checks:
             continue
         seen_checks.add(cid)
-        action_text = _ACTION_TEMPLATES.get(cid, f"Address {issue['message']}")
+        action_text = _COMPONENT_ACTIONS.get((cid, issue.get("component"))) or _ACTION_TEMPLATES.get(
+            cid, f"Address {issue['message']}"
+        )
         actions.append(
             {
                 "action": action_text,
