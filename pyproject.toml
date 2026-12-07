@@ -48,6 +48,9 @@ ecom = "claude_ecom.cli:cli"
 where = ["skills/ecom/engine"]
 include = ["claude_ecom*"]
 
+[tool.setuptools.package-data]
+claude_ecom = ["shopify_queries/*.graphql"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

@@ -57,6 +57,7 @@ or says in a load warning what it did, or stops with a ``ValueError``.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import warnings as _stdlib_warnings
@@ -65,6 +66,9 @@ from datetime import date
 
 import numpy as np
 import pandas as pd
+
+from .metrics import ROW_TYPE_COLUMN, adjustment_mask, validate_row_types
+from .shopify import META_KEY
 
 # ---------------------------------------------------------------------------
 # Column mappings — Shopify export → internal canonical names
@@ -685,7 +689,17 @@ def _read_table(path: str, nrows: int | None = None) -> pd.DataFrame:
     """
     name = str(path)
     if name.lower().endswith((".parquet", ".pq")):
+        from pyarrow.parquet import read_schema
+
         df = pd.read_parquet(path)
+        encoded = (read_schema(path).metadata or {}).get(META_KEY)
+        if encoded is not None:
+            attrs = json.loads(encoded)
+            if not isinstance(attrs, dict):
+                raise ValueError("claude_ecom Parquet metadata must be a JSON object.")
+            # The converter uses this index for merges. Analysis only needs its summary warning.
+            attrs.pop("order_status_exceptions", None)
+            df.attrs = {**attrs, "_normalized_parquet": True}
         return df.head(nrows) if nrows else df
     if os.path.isfile(name) and os.path.getsize(name) == 0:
         raise ValueError(f"{name} has no order rows: the file is empty (no header line either).")
@@ -704,11 +718,11 @@ def _format_from_columns(columns) -> str:
 
 
 def detect_format(path: str) -> str:
-    """Detect the file format by inspecting column names.
-
-    Returns ``"shopify"`` (a Shopify admin order export) or ``"generic"``.
-    """
-    return _format_from_columns(_read_table(path, nrows=5).columns)
+    """Detect the file format from schema metadata or CSV column names."""
+    sample = _read_table(path, nrows=5)
+    if sample.attrs.get("_normalized_parquet") and sample.attrs.get("source_format"):
+        return sample.attrs["source_format"]
+    return _format_from_columns(sample.columns)
 
 
 # ---------------------------------------------------------------------------
@@ -1713,9 +1727,7 @@ def _resolve_currency(df: pd.DataFrame, warnings: list[dict]) -> tuple[pd.DataFr
 def _currency_breakdown(orders: pd.DataFrame) -> list[dict]:
     if orders.empty or "currency" not in orders:
         return []
-    sale_id = orders["order_id"]
-    if "is_adjustment" in orders:
-        sale_id = sale_id.mask(orders["is_adjustment"].fillna(False))
+    sale_id = orders["order_id"].mask(adjustment_mask(orders))
     grouped = (
         orders.assign(_sale_id=sale_id)
         .groupby("currency", dropna=False, sort=True)
@@ -1890,7 +1902,7 @@ def _shopify_status_history(df: pd.DataFrame, date_format: str | None, timezone:
 def shopify_historical_status_warning(attrs: dict, start: date, end: date, *, historical: bool) -> dict | None:
     """Report later export-time status and refunds whose dates were not supplied."""
     records = attrs.get("shopify_status_history")
-    if not historical or not records:
+    if not historical or attrs.get("source_format") != "shopify" or not records:
         return None
     events = pd.DataFrame.from_records(records)
     window = events.loc[events["order_date"].between(start.isoformat(), end.isoformat())]
@@ -2534,7 +2546,12 @@ def _normalise_generic_orders(
     )
     df = df.reset_index(drop=True)
     codes, uniques = pd.factorize(df["order_id"])
-    if len(uniques) < len(df):
+    validate_row_types(df)
+    if ROW_TYPE_COLUMN in df:
+        purchase = ~adjustment_mask(df)
+        dates = _unify_order_dates(df.loc[purchase], codes[purchase.to_numpy()], warnings)["order_date"]
+        df.loc[purchase, "order_date"] = dates
+    elif len(uniques) < len(df):
         df = _unify_order_dates(df, codes, warnings)
 
     if _DUP_COLUMN in df.columns:
@@ -2563,12 +2580,13 @@ def _normalise_generic_orders(
                 f"Amount column '{amount_source}' may include tax and/or shipping: the file also has "
                 f"{', '.join(repr(c) for c in tax_shipping)}.{hint} Revenue is used as supplied.",
             )
-    df = _mark_adjustments(df, codes, warnings, currency_hint)
+    if ROW_TYPE_COLUMN not in df:
+        df = _mark_adjustments(df, codes, warnings, currency_hint)
     df, currency = _resolve_currency(df, warnings)
 
     # Counted in orders, like the Shopify loader and the engine (a line-item file
     # has several rows per order); adjustment documents are not orders.
-    real = ~df["is_adjustment"].to_numpy()
+    real = ~adjustment_mask(df).to_numpy()
     no_customer = df["customer_id"].isna().to_numpy() & real
     if no_customer.any():
         revenue = _fmt_money(float(df.loc[no_customer, "amount"].sum()), currency)
@@ -2580,6 +2598,40 @@ def _normalise_generic_orders(
             "attributed to a customer.",
         )
     return finish(df, currency, "line_item" if len(uniques) < len(df) else "order")
+
+
+def _normalise_tagged_parquet(df: pd.DataFrame, *, declared_currency: str | None) -> pd.DataFrame:
+    """Adopt normalized columns and metadata without reinterpreting sale dates."""
+    validate_row_types(df)
+    attrs = dict(df.attrs)
+    if attrs.get("source_format") == "shopify_api":
+        if ROW_TYPE_COLUMN not in df:
+            raise ValueError("Shopify sales Parquet requires a row_type column.")
+        if "order_date" in df and (
+            not pd.api.types.is_datetime64_any_dtype(df["order_date"])
+            or df["order_date"].dt.tz is not None
+            or df["order_date"].isna().any()
+        ):
+            raise ValueError("Shopify sale dates must be non-null local timestamps.")
+
+    warnings = [
+        warning
+        for warning in attrs.get("load_warnings", [])
+        if not (isinstance(warning, dict) and warning.get("type") == "mixed_currency")
+    ]
+    if ROW_TYPE_COLUMN not in df and {"order_id", "amount"}.issubset(df.columns):
+        codes, _ = pd.factorize(df["order_id"])
+        df = _mark_adjustments(df, codes, warnings, declared_currency or attrs.get("currency"))
+    df, code = _resolve_currency(df, warnings)
+    currency = code or attrs.get("currency")
+    precision_currency = currency or declared_currency
+    if precision_currency and precision_currency != "mixed":
+        decimals = currency_decimals(precision_currency)
+        df = df.assign(**{name: df[name].round(decimals) for name in ("amount", "discount") if name in df})
+    if "order_id" in df:
+        df = _unify_order_customers(df, warnings)
+    df.attrs = {**attrs, "currency": currency, "load_warnings": warnings}
+    return df
 
 
 def load_orders(
@@ -2639,6 +2691,7 @@ def load_orders(
     date_format = _check_date_format(date_format)
     timezone = _check_timezone(timezone)
     df = _read_table(path, nrows=nrows)
+    supplied_adjustment = "is_adjustment" in df and ROW_TYPE_COLUMN not in df
     if df.empty:
         header = ", ".join(str(c) for c in list(df.columns)[:8])
         detail = f"only a header line ({header})" if header else "no data"
@@ -2646,8 +2699,15 @@ def load_orders(
     if fmt == "auto":
         fmt = _format_from_columns(df.columns)
     declared = currency.strip().upper() if currency else None
-    options = {"date_format": date_format, "timezone": timezone, "declared_currency": declared}
-    normalise = _normalise_shopify_orders if fmt == "shopify" else _normalise_generic_orders
+    normalized_parquet = df.attrs.pop("_normalized_parquet", False)
+    if normalized_parquet:
+        if df.attrs.get("source_format") == "shopify_api" and timezone and timezone != df.attrs.get("timezone"):
+            raise ValueError("The declared time zone differs from the Shopify sale dates stored in the file.")
+        normalise = _normalise_tagged_parquet
+        options = {"declared_currency": declared}
+    else:
+        normalise = _normalise_shopify_orders if fmt == "shopify" else _normalise_generic_orders
+        options = {"date_format": date_format, "timezone": timezone, "declared_currency": declared}
     currency_column = _find_currency_column(df)
     codes = _currency_codes(df[currency_column]) if currency_column is not None else None
     selection_warning = None
@@ -2697,17 +2757,20 @@ def load_orders(
                     {"currency": code, "rows": len(group), "orders": None, "amount": None, "reason": str(exc)}
                 )
                 continue
-            warnings.extend(frame.attrs.get("load_warnings", []))
+            warnings.extend(
+                w for w in frame.attrs.get("load_warnings", []) if not normalized_parquet or w not in warnings
+            )
             frames.append(frame)
             breakdown.extend(_currency_breakdown(frame) or [{"currency": code, "rows": 0, "orders": 0, "amount": 0}])
-        attrs = dict(frames[0].attrs) if frames else {}
+        attrs = dict(frames[0].attrs) if frames else dict(df.attrs) if normalized_parquet else {}
+        if not normalized_parquet:
+            attrs["grain"] = "line_item" if any(f.attrs.get("grain") == "line_item" for f in frames) else "order"
         df = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=sorted(GENERIC_ORDER_REQUIRED))
         warning = str(MixedCurrencyError(breakdown))
         df.attrs = {
             **attrs,
             "currency": "mixed",
             "currency_breakdown": breakdown,
-            "grain": "line_item" if any(f.attrs.get("grain") == "line_item" for f in frames) else "order",
             "load_warnings": [{"type": "mixed_currency", "message": warning}, *warnings],
         }
     else:
@@ -2718,8 +2781,17 @@ def load_orders(
 
     attrs = dict(df.attrs)
     warnings = list(attrs.get("load_warnings", []))
+    if supplied_adjustment:
+        _add_warning(
+            warnings,
+            "ignored_is_adjustment",
+            "The supplied is_adjustment column was ignored. The loader derives it from negative order totals.",
+        )
     if selection_warning:
         warnings.insert(0, selection_warning)
+        if normalized_parquet and "first_order_date_local" in attrs:
+            first_purchase = df.loc[~adjustment_mask(df), "order_date"].min()
+            attrs["first_order_date_local"] = first_purchase.isoformat() if pd.notna(first_purchase) else None
     if currency:
         declared = currency.strip().upper()
         if attrs.get("currency") is None:

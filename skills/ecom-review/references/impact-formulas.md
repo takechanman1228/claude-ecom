@@ -19,7 +19,7 @@ use the currency in `metadata`.
 | every other check | a fixed share of annual revenue by severity: 3% for critical, 1.5% for high, 0.5% for medium; a watch counts for half of a fail |
 
 Annual revenue is the total in the data scaled to one year: total revenue
-(net of refund and cancellation adjustments) times 365 divided by the days
+(including any post-order or legacy adjustments) times 365 divided by the days
 of the data range, `metadata.data_start` to `metadata.data_end` with both
 counted. That range is the first to the last order date unless the caller
 declared it or set `--as-of`. Data covering less than a year is scaled up

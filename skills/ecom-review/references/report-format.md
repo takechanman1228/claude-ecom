@@ -81,7 +81,7 @@ Revenue $X (vs prior [N] days: +X%)
 |   |-- Returning customer AOV: $X
 |   |-- Repeat purchase rate: X% (365d only)
 |-- No customer id $X (X% of total, X orders) (only when material)
-|-- Refunds and cancellations -$X (only when the window has adjustments)
+|-- Post-order adjustments -$X (only when the window has adjustments)
 
 **Drivers:** [one or two sentences, 90d and 365d]
 
@@ -100,11 +100,11 @@ When their share is material, as a rough guide a few percent of revenue or
 more, show them as their own line without a marker, as in the skeleton;
 otherwise leave the line out and give the amount in the data notes.
 
-Refund and cancellation documents that carry their own order id
-(`summary.adjustments`, `kpi_tree.adjustments`) are part of revenue but are
-not orders. When a window has any, show their total as the last line, without
-a marker, so that the lines add up to the root, and say in the data notes
-what they are. The percentages in brackets are shares of revenue before
+Adjustments (`summary.adjustments`, `kpi_tree.adjustments`) affect
+revenue and can include refunds, returns, cancellations or edits. When a
+window has adjustments, show their total as the last line, without a marker,
+so the lines add up to the root. Use `metadata.adjustment_definition` to
+describe the source of the adjustments. The percentages in brackets are shares of revenue before
 adjustments (the three customer lines together), so they add up to 100% and
 "of total" means of that sum; AOV is likewise revenue before adjustments
 divided by orders. When `kpi_tree.revenue_share_reason` is set, the shares

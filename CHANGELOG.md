@@ -3,6 +3,29 @@
 All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+- Added `ecom shopify convert` to turn local Shopify bulk sales exports into
+  Parquet. The command checks export completeness, reports exclusions, and
+  can replace complete sets of changed orders in an existing file.
+- Added purchase and post-order row roles. Revenue includes later refunds,
+  returns and edits on their event dates. Orders, customers, AOV and units
+  describe the original purchases. Product revenue includes post-order
+  activity, and legacy adjustment documents still contribute to revenue only.
+- The loader reads the revenue definition, currency, time zone and warnings
+  from the schema metadata supplied by the converter.
+- Shopify ledger warnings report cancelled orders, their remaining net sales,
+  and orders with voided or expired payments. The bulk queries capture
+  financial status without filtering out these orders.
+- Lifecycle checks use a falling daily revenue slope to identify decline even
+  when mean daily revenue is zero or negative. Products without a defensible
+  stage on that base are counted separately.
+- Files without `row_type` derive `is_adjustment` from negative order totals
+  and warn when they supply their own `is_adjustment` column.
+- Basket checks report `na` when there is one purchase row per order, including
+  files with `row_type`. Missing-quantity warnings name the affected query or
+  comparison range.
+
 ## [0.3.1] — 2026-12-06
 
 Copy `skills/ecom` and `skills/ecom-review` side by side to use them on

@@ -1,0 +1,23 @@
+# Bulk query for `shopify store bulk execute` (API 2026-10).
+# Replace UPDATED_SINCE with the UTC timestamp before submitting the bulk query.
+# Connections: orders, agreements, sales (3 of max 5). Nesting depth 2 (max 2).
+query EcomOrdersBulk {
+  orders(query: "updated_at:>='UPDATED_SINCE'", sortKey: UPDATED_AT) {
+    edges { node {
+      id name createdAt processedAt updatedAt cancelledAt test currencyCode taxesIncluded sourceName
+      displayFinancialStatus
+      customer { id }
+      agreements { edges { node {
+        id happenedAt reason
+        ... on RefundAgreement { refund { id } }
+        sales { edges { node {
+          id actionType lineType quantity
+          totalAmount { shopMoney { amount currencyCode } }
+          totalTaxAmount { shopMoney { amount currencyCode } }
+          totalDiscountAmountBeforeTaxes { shopMoney { amount currencyCode } }
+          ... on ProductSale { lineItem { id sku name vendor } }
+        } } }
+      } } }
+    } }
+  }
+}
