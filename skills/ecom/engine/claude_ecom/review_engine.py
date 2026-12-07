@@ -690,7 +690,7 @@ def _build_metadata(orders: pd.DataFrame, attrs: dict | None = None, data_range:
         "new_customer_definition": NEW_CUSTOMER_DEFINITION,
         "adjustment_definition": POST_ORDER_DEFINITION if ROW_TYPE_COLUMN in orders else ADJUSTMENT_DEFINITION,
         **(
-            {key: attrs[key] for key in ("source_format", "timezone") if key in attrs}
+            {key: attrs[key] for key in ("source_format", "timezone", "synced_through") if key in attrs}
             if ROW_TYPE_COLUMN in orders
             else {}
         ),

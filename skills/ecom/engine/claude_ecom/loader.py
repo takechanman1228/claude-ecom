@@ -691,8 +691,11 @@ def _read_table(path: str, nrows: int | None = None) -> pd.DataFrame:
     if name.lower().endswith((".parquet", ".pq")):
         from pyarrow.parquet import read_schema
 
-        df = pd.read_parquet(path)
-        encoded = (read_schema(path).metadata or {}).get(META_KEY)
+        # Read the rows and metadata from the same file, even if a sync replaces the path.
+        with open(path, "rb") as handle:
+            df = pd.read_parquet(handle)
+            handle.seek(0)
+            encoded = (read_schema(handle).metadata or {}).get(META_KEY)
         if encoded is not None:
             attrs = json.loads(encoded)
             if not isinstance(attrs, dict):

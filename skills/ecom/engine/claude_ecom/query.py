@@ -867,6 +867,7 @@ def run_query(
     sort: str = "revenue",
     data_start: str | date | None = None,
     data_end: str | date | None = None,
+    reference_date: date | None = None,
 ) -> dict:
     """Answer one focused question over *orders* and return a JSON-ready dict.
 
@@ -877,6 +878,7 @@ def run_query(
     argument. *as_of*: data after this date is ignored everywhere, and
     relative periods are anchored to it. *data_start* / *data_end*: the range
     the export really covers, when wider than the first and last order date.
+    *reference_date* anchors relative periods without extending data coverage.
     """
     names = parse_metrics(metrics)
     compare = (compare or "prior").strip().lower()
@@ -956,7 +958,7 @@ def run_query(
 
     # From here on data_start / data_end are the resolved range (declared, or first/last order, cut at --as-of).
     data_start, data_end = drange.bounds
-    anchor = drange.as_of or data_end
+    anchor = drange.as_of or reference_date or data_end
     if drange.as_of:
         warnings.append(
             {
@@ -1346,7 +1348,11 @@ def run_query(
             "revenue_basis": attrs.get("revenue_basis") or "unknown",
             "grain": grain,
             "rows": int(len(frame)),
-            **({key: attrs[key] for key in ("source_format", "timezone") if key in attrs} if ledger else {}),
+            **(
+                {key: attrs[key] for key in ("source_format", "timezone", "synced_through") if key in attrs}
+                if ledger
+                else {}
+            ),
         },
         "metrics": metrics_out,
         "comparison": comparison,

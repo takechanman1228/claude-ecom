@@ -264,6 +264,7 @@ def convert(
     store: str | None = None,
     merge: bool = False,
     allow_incomplete: bool = False,
+    track_sync: bool = False,
 ) -> dict:
     """Index the parents, stream the sales, and atomically replace the destination."""
     try:
@@ -322,7 +323,8 @@ def convert(
     target.parent.mkdir(parents=True, exist_ok=True)
     # Staging on the destination filesystem keeps replacement atomic. Older Arrow releases need a
     # second, batched Parquet write to attach metadata that is only known after streaming the sales.
-    with tempfile.TemporaryDirectory(dir=target.parent) as work, jsonl.open("rb") as handle:
+    staging_dir = jsonl.parent if track_sync else target.parent
+    with tempfile.TemporaryDirectory(dir=staging_dir) as work, jsonl.open("rb") as handle:
         raw_stat = os.fstat(handle.fileno())
         orders, agreements, lines, unknown = _index(handle, tz)
         if expected_objects is not None and expected_objects != lines:
@@ -330,6 +332,11 @@ def convert(
                 "incomplete_download",
                 f"Read {lines} lines but Shopify reported {expected_objects} objects. The download is incomplete.",
             )
+        if track_sync:
+            metadata["bulk_operation_id"] = operation["gid"]
+            if not merge:
+                metadata["last_full_sync"] = metadata["synced_through"]
+                metadata["last_full_order_count"] = sum(not order.test for order in orders.values())
         diagnostics = {
             "test_orders": sum(o.test for o in orders.values()),
             "orders_without_order_agreement": sum(not o.test and not o.has_purchase for o in orders.values()),
@@ -338,6 +345,7 @@ def convert(
         }
         excluded = Counter()
         staged = Path(work) / "orders.parquet"
+        staged.touch(mode=0o600)
         currencies = set()
         written_orders = set()
         order_statuses = {}
@@ -362,6 +370,9 @@ def convert(
             if merge:
                 previous, old = _check_merge(pq, target, schema, metadata)
                 metadata["history_floor"] = old["history_floor"]
+                if track_sync:
+                    metadata["last_full_sync"] = old["last_full_sync"]
+                    metadata["last_full_order_count"] = old["last_full_order_count"]
                 if any(w["type"] == "orders_without_purchase" for w in old["load_warnings"]):
                     warn(
                         "orders_without_purchase",
@@ -477,6 +488,7 @@ def convert(
 
         if not inline_metadata:
             tagged = staged.with_name("tagged.parquet")
+            tagged.touch(mode=0o600)
             with (
                 pq.ParquetFile(staged) as untagged,
                 pq.ParquetWriter(tagged, schema.with_metadata({META_KEY: encoded})) as writer,
