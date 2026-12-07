@@ -6,10 +6,11 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
+from time import sleep
 
 import pytest
 from click.testing import CliRunner
-from shopify_fixtures import build_delta, build_main, write
+from shopify_fixtures import agreement_obj, build_delta, build_main, item, order_obj, sale_obj, write
 
 from claude_ecom import cli as ecom_cli
 from claude_ecom import shopify_sync
@@ -48,6 +49,9 @@ with open(os.environ["FAKE_LOG"], "a") as f:
 script = Path(os.environ["FAKE_SCRIPT"])
 responses = json.loads(script.read_text())
 reply = responses[command].pop(0)
+if delay := reply.pop("__delay", None):
+    import time
+    time.sleep(delay)
 script.write_text(json.dumps(responses))
 print(json.dumps({"type": "progress", "status": "started", "operation": command}))
 for event in reply.pop("__events", []):
@@ -69,9 +73,11 @@ def invoke(*args, code=0):
 @pytest.fixture
 def fake_cli(tmp_path, monkeypatch):
     class Clock(datetime):
+        iso_now = "2026-12-06T05:00:00+00:00"
+
         @classmethod
         def now(cls, tz=None):
-            return datetime.fromisoformat("2026-12-06T05:00:00+00:00").astimezone(tz)
+            return datetime.fromisoformat(cls.iso_now).astimezone(tz)
 
     monkeypatch.setattr(shopify_sync, "datetime", Clock)
     monkeypatch.setattr(ecom_cli, "datetime", Clock)
@@ -100,14 +106,33 @@ def fake_cli(tmp_path, monkeypatch):
 def downloads(tmp_path):
     pytest.importorskip("pyarrow")
     body = {}
+    requests = []
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            content, extra = body[self.path]
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(content) + extra))
+            content, extra, slow, ranges = body[self.path]
+            request_range = self.headers.get("Range")
+            requests.append(request_range)
+            offset = int(request_range.removeprefix("bytes=").removesuffix("-")) if request_range and ranges else 0
+            if offset >= len(content) and offset:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{len(content)}")
+                self.end_headers()
+                return
+            self.send_response(206 if offset else 200)
+            if offset:
+                self.send_header("Content-Range", f"bytes {offset}-{len(content) - 1}/{len(content)}")
+            self.send_header("Content-Length", str(len(content) - offset + extra))
             self.end_headers()
-            self.wfile.write(content)
+            try:
+                if not slow:
+                    self.wfile.write(content[offset:])
+                    return
+                for index in range(offset, len(content), 512):
+                    self.wfile.write(content[index : index + 512])
+                    sleep(0.08)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
 
         def log_message(self, *_):
             pass
@@ -116,13 +141,14 @@ def downloads(tmp_path):
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
 
-        def download(lines, *, truncated=False):
+        def download(lines, *, truncated=False, slow=False, ranges=True):
             path = f"/export/{len(body)}?signed=example-secret"
             file = tmp_path / "fixture.jsonl"
             count = write(lines, file)
-            body[path] = (file.read_bytes(), 100 if truncated else 0)
+            body[path] = (file.read_bytes(), 100 if truncated else 0, slow, ranges)
             return f"http://127.0.0.1:{server.server_port}{path}", count
 
+        download.requests = requests
         try:
             yield download
         finally:
@@ -244,6 +270,10 @@ def test_connect_scope_refusal(fake_cli, tmp_path, only_history):
         ("No stored app authentication found for store.", "not_authenticated"),
         ("Access denied for orders field.", "access_denied"),
         ("getaddrinfo ENOTFOUND", "offline"),
+        ("getaddrinfo ENOTFOUND studio-403.myshopify.com", "offline"),
+        ("Could not start gid://shopify/BulkOperation/40342", "cli_failed"),
+        ("Lookup failed for forbidden.myshopify.com", "cli_failed"),
+        ("Request failed with HTTP status: 403.", "access_denied"),
     ],
 )
 def test_cli_errors(fake_cli, diagnostic, error):
@@ -414,3 +444,199 @@ def test_cache_lock_and_recovery_after_atomic_replace(fake_cli, downloads):
         assert blocked["error"]["type"] == "cache_busy"
     assert run_sync()[0]["status"] == "fresh"
     assert "pending" not in json.loads(manifest.read_text())
+
+
+def purchase(number, timestamp, *, line_type="PRODUCT"):
+    order = order_obj(number, timestamp, 1)
+    agreement = agreement_obj(order["id"], "ORDER", timestamp)
+    sale = sale_obj(agreement["id"], line_type, "ORDER", 1, 1100, 100, item=item("EX-01", "Example"))
+    return [order, agreement, sale]
+
+
+def test_download_resumes_across_wait_deadlines(fake_cli, downloads, tmp_path):
+    lines = build_main()[0] + purchase(3001, "2026-12-05T01:00:00Z")
+    url, count = downloads(lines, slow=True)
+    fake_cli(
+        execute=[context()],
+        **{"bulk execute": [operation(state="CREATED")], "bulk status": [operation(url=url, count=count)] * 6},
+    )
+    first, result = run_sync("--wait", "1s")
+    assert first["status"] == "running"
+    folder = tmp_path / "data" / "shopify" / STORE
+    assert (folder / "download" / "orders.jsonl").stat().st_size > 0
+    assert "example-secret" not in result.output + (folder / "manifest.json").read_text()
+    for _ in range(5):
+        result, _ = run_sync("--wait", "1s")
+        if result["status"] == "synced":
+            break
+    assert result["status"] == "synced" and result["objects"] == count
+    assert downloads.requests[0] is None
+    assert all(header.startswith("bytes=") for header in downloads.requests[1:])
+    assert not (folder / "download").exists()
+
+
+def test_submission_uses_wait_budget(fake_cli, tmp_path):
+    fake_cli(
+        execute=[dict(context(), __delay=0.6)],
+        **{
+            "bulk execute": [dict(operation(state="CREATED"), __delay=0.6)],
+            "bulk status": [operation()],
+        },
+    )
+    result, _ = run_sync("--wait", "1s", code=2)
+    assert result["error"]["type"] == "offline"
+    assert [entry["command"] for entry in invocations(tmp_path)] == ["execute", "bulk execute"]
+
+
+def test_store_analyses_end_before_sync_day(fake_cli, downloads, tmp_path, monkeypatch):
+    lines = build_main()[0] + purchase(3001, "2026-12-05T23:00:00Z")
+    url, count = downloads(lines)
+    fake_cli(
+        execute=[context()],
+        **{
+            "bulk execute": [operation(state="CREATED")],
+            "bulk status": [operation(url=url, count=count, created="2026-12-06T03:00:00Z")],
+        },
+    )
+    run_sync()
+    monkeypatch.setattr(shopify_sync.datetime, "iso_now", "2026-12-08T05:00:00+00:00")
+    metrics, _ = invoke("query", "--store", STORE, "--period", "7d")
+    assert metrics["range"]["end"] == "2026-12-05"
+    assert metrics["range"]["complete"] is True
+    assert metrics["comparison"]["available"] is True
+    assert metrics["metrics"]["orders"] == 2
+    assert any("2026-12-05" in warning["message"] for warning in metrics["warnings"])
+
+    result = CliRunner().invoke(ecom_cli.cli, ["review", "--store", STORE, "--output", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    review = json.loads((tmp_path / "review.json").read_text())
+    assert review["metadata"]["data_end"] == "2026-12-05"
+    assert review["metadata"]["total_orders"] == 10
+    assert "2026-12-05" in result.stderr
+
+
+def test_limited_history_refreshes_after_59_days(fake_cli, downloads, tmp_path, monkeypatch):
+    scopes = [scope for scope in SCOPES if scope != "read_all_orders"]
+    url, count = downloads(purchase(3001, "2026-09-15T03:00:00Z"))
+    monkeypatch.setattr(shopify_sync.datetime, "iso_now", "2026-10-08T05:00:00+00:00")
+    fake_cli(
+        execute=[context(scopes=scopes, count=1)],
+        **{
+            "bulk execute": [operation(state="CREATED")],
+            "bulk status": [operation(url=url, count=count, created="2026-10-08T05:00:00Z")],
+        },
+    )
+    first, _ = run_sync()
+    monkeypatch.setattr(shopify_sync.datetime, "iso_now", "2026-12-06T05:00:00+00:00")
+    url, count = downloads(purchase(3002, "2026-12-05T03:00:00Z"))
+    gid = "gid://shopify/BulkOperation/2"
+    fake_cli(
+        execute=[context(scopes=scopes, count=1)],
+        **{
+            "bulk execute": [operation(gid=gid, state="CREATED")],
+            "bulk status": [operation(gid=gid, url=url, count=count)],
+        },
+    )
+    result, _ = run_sync()
+    assert result["mode"] == "full" and result["rows"] == 1
+    assert "sortKey: PROCESSED_AT" in invocations(tmp_path)[-2]["query"]
+    assert result["history_floor"] > first["history_floor"]
+    assert any(w["type"] == "history_dropped" and "59 days" in w["message"] for w in result["warnings"])
+
+
+def test_incremental_count_detects_deletion_hidden_by_new_order(fake_cli, downloads):
+    lines = build_main()[0] + purchase(3001, "2026-12-03T00:00:00Z", line_type="GIFT_CARD")
+    url, count = downloads(lines)
+    fake_cli(
+        execute=[context(count=11)],
+        **{
+            "bulk execute": [operation(state="CREATED")],
+            "bulk status": [operation(url=url, count=count, created="2026-12-04T00:00:00Z")],
+        },
+    )
+    run_sync()
+    delta = build_delta()[0]
+    url, count = downloads(delta)
+    gid = "gid://shopify/BulkOperation/2"
+    fake_cli(
+        execute=[context(count=11)],
+        **{
+            "bulk execute": [operation(gid=gid, state="CREATED")],
+            "bulk status": [operation(gid=gid, url=url, count=count)],
+        },
+    )
+    incremental, _ = run_sync()
+    assert incremental["mode"] == "incremental"
+    assert any(w["type"] == "deleted_orders" for w in incremental["warnings"])
+
+    # The full export no longer contains order 1001, and contains the newly added order 1012.
+    order_id = "gid://shopify/Order/1001"
+    replaced = {"gid://shopify/Order/1010", order_id}
+    replaced.update(line["id"] for line in lines if line.get("__parentId") in replaced)
+    current = [line for line in lines if line["id"] not in replaced and line.get("__parentId") not in replaced]
+    url, count = downloads(current + delta)
+    gid = "gid://shopify/BulkOperation/3"
+    next_gid = "gid://shopify/BulkOperation/4"
+    fake_cli(
+        execute=[context(count=11)] * 2,
+        **{
+            "bulk execute": [operation(gid=gid, state="CREATED"), operation(gid=next_gid, state="CREATED")],
+            "bulk status": [operation(gid=gid, url=url, count=count), operation(gid=next_gid)],
+        },
+    )
+    refreshed, _ = run_sync()
+    assert refreshed["mode"] == "full"
+    assert not any(w["type"] == "deleted_orders" for w in refreshed["warnings"])
+    assert run_sync("--max-age", "0")[0]["mode"] == "incremental"
+
+
+@pytest.mark.parametrize("restart", ["ignored_range", "different_operation", "oversized_partial"])
+def test_download_restarts_when_partial_cannot_be_resumed(fake_cli, downloads, tmp_path, restart):
+    url, count = downloads(build_main()[0], ranges=restart != "ignored_range")
+    gid = "gid://shopify/BulkOperation/2" if restart == "different_operation" else GID
+    fake_cli(
+        execute=[context()],
+        **{
+            "bulk execute": [operation(gid=gid, state="CREATED")],
+            "bulk status": [operation(gid=gid, url=url, count=count)],
+        },
+    )
+    pending, _ = run_sync("--wait", "0")
+    assert pending["status"] == "running" and pending["operation_id"] == gid
+    work = tmp_path / "data" / "shopify" / STORE / "download"
+    work.mkdir()
+    (work / "operation-id").write_text(GID)
+    size = 100_000 if restart == "oversized_partial" else 9
+    (work / "orders.jsonl").write_bytes(b"x" * size)
+    final, _ = run_sync()
+    assert final["status"] == "synced" and final["objects"] == count
+    assert (
+        downloads.requests
+        == {
+            "ignored_range": ["bytes=9-"],
+            "different_operation": [None],
+            "oversized_partial": ["bytes=100000-", None],
+        }[restart]
+    )
+
+
+def test_limited_count_ignores_retained_orders_outside_shopify_window(fake_cli, downloads):
+    lines = purchase(3001, "2026-10-06T00:00:00Z") + purchase(3002, "2026-12-01T00:00:00Z")
+    url, count = downloads(lines)
+    scopes = [scope for scope in SCOPES if scope != "read_all_orders"]
+    fake_cli(
+        execute=[context(scopes=scopes, count=2)],
+        **{
+            "bulk execute": [operation(state="CREATED")],
+            "bulk status": [operation(url=url, count=count, created="2026-12-04T00:00:00Z")],
+        },
+    )
+    run_sync()
+    gid = "gid://shopify/BulkOperation/2"
+    fake_cli(
+        execute=[context(scopes=scopes, count=1)],
+        **{"bulk execute": [operation(gid=gid, state="CREATED")], "bulk status": [operation(gid=gid)]},
+    )
+    result, _ = run_sync()
+    assert result["mode"] == "incremental" and result["rows"] == 2
+    assert not any(w["type"] == "deleted_orders" for w in result["warnings"])

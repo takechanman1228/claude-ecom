@@ -132,13 +132,16 @@ aggregates and diagnostic information go into the conversation.
   a cache older than six hours. The first export can take several minutes.
   When the result says `running`, tell the user and rerun the same command
   later. It resumes that export. Use `scripts/ecom query --store <domain>`
-  or `scripts/ecom review --store <domain>` and report the sync time and
-  any warnings. If several stores match, ask which one to use.
+  or `scripts/ecom review --store <domain>` and report the sync time, the last
+  complete day covered, and any warnings. Analysis through the cache excludes
+  the sync day and later dates in the store's time zone. If several stores
+  match, ask which one to use.
 - **History.** A `history_limited` warning means Shopify restricted the
   export to orders created in the preceding 60 days. The cache can accumulate
   history across syncs, but later adjustments to older orders can be missing.
-  State the history cutoff and qualify new vs returning customer figures and
-  long comparisons.
+  After a gap of 59 days or more, a full refresh drops older cached history to
+  keep coverage contiguous. State the history cutoff and qualify new vs
+  returning customer figures and long comparisons.
 - **Check totals.** Run `scripts/ecom shopify check --store <domain>
   --month YYYY-MM` to compare Net sales and orders with Shopify's sales
   report. It defaults to the last closed month in the store's time zone.

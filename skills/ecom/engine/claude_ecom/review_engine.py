@@ -1544,6 +1544,7 @@ def build_review_data(
     *,
     data_start: date | str | None = None,
     data_end: date | str | None = None,
+    reference_date: date | None = None,
 ) -> dict:
     """Build the full review.json data structure.
 
@@ -1564,6 +1565,8 @@ def build_review_data(
         orders count as days of zero sales. Raises
         :class:`claude_ecom.periods.DataRangeError` when the declared range
         would exclude an order in the file.
+    reference_date : date, optional
+        Default anchor for trailing windows, without extending coverage.
     """
     from .metrics import compute_cohort_kpis, compute_revenue_kpis
 
@@ -1575,7 +1578,7 @@ def build_review_data(
     ref_date = parse_date_option(ref_date, "--as-of")
     orders, drange = apply_data_range(orders, data_start=data_start, data_end=data_end, as_of=ref_date)
     data_range = drange.bounds if drange else None
-    ref = ref_date or (data_range[1] if data_range else date.today())
+    ref = ref_date or reference_date or (data_range[1] if data_range else date.today())
 
     # 1. Metadata
     metadata = _build_metadata(orders, attrs, drange)

@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   in a private cache, and compare monthly Net sales and orders to Shopify.
 - Both skills can use a connected Shopify store. Use `--store` with
   `ecom query` and `ecom review` to read its cache.
+- Shopify cache analyses end on the last complete day before the sync in the store's time zone.
 
 - Added `ecom shopify convert` to turn local Shopify bulk sales exports into
   Parquet. The command checks export completeness, reports exclusions, and

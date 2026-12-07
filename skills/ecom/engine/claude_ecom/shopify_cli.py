@@ -83,7 +83,7 @@ def check_versions():
 
 def _failure(diagnostic: str, default: str):
     # CLI diagnostics can contain user data, signed URLs or tokens. Only emit known scopes and fixed text.
-    diagnostic = diagnostic.lower()
+    diagnostic = re.sub(r"\b(?:[a-z0-9-]+\.myshopify\.com|gid://[^\s\"'<>]+)", " ", diagnostic.lower())
     if "authentication can't continue without a browser" in diagnostic:
         return ShopifyError(
             "browser_unavailable", "Run connect in a terminal that can open the store's browser session."
@@ -122,12 +122,14 @@ def _failure(diagnostic: str, default: str):
         )
     ):
         return ShopifyError("not_authenticated", "Run ecom shopify connect for this store and approve access.")
-    if any(x in diagnostic for x in ("access_denied", "access denied", "forbidden", "403")):
+    if any(x in diagnostic for x in ("enotfound", "eai_again", "econn", "etimedout", "fetch failed", "network error")):
+        return ShopifyError("offline", "Check your connection and retry, or use the existing cache with its sync date.")
+    if any(x in diagnostic for x in ("access_denied", "access denied", "forbidden")) or re.search(
+        r"(?<![\w/.-])403(?![\w/-]|\.\w)", diagnostic
+    ):
         return ShopifyError(
             "access_denied", "Ask the store owner for permission to read orders and reports, or connect as the owner."
         )
-    if any(x in diagnostic for x in ("enotfound", "eai_again", "econn", "etimedout", "fetch failed", "network error")):
-        return ShopifyError("offline", "Check your connection and retry, or use the existing cache with its sync date.")
     if default == "bulk_failed":
         return ShopifyError(default, "Shopify could not start or fetch the export; retry sync to continue.")
     return ShopifyError(default, "Check your Shopify CLI and store access, then retry.")

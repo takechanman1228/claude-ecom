@@ -17,7 +17,7 @@ from pathlib import Path
 from subprocess import TimeoutExpired
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
 from claude_ecom.loader import currency_decimals
@@ -242,7 +242,7 @@ def _cache_error():
 
 
 def _full_sync(old, info, force):
-    if force or "last_full_sync" not in old:
+    if force or old.get("refresh_for_deleted_orders") or "last_full_sync" not in old:
         return True
     if (
         old["api_version"] != API_VERSION
@@ -265,9 +265,14 @@ def _remaining(deadline):
     return remaining
 
 
-def _start(store, folder, state, old, full):
-    context, info = _context(store)
-    full = _full_sync(old, info, full)
+def _start(store, folder, state, old, full, deadline):
+    context, info = _context(store, timeout=min(30, _remaining(deadline)))
+    history_gap = (
+        info["history_limited"]
+        and bool(old)
+        and datetime.now(timezone.utc) - _utc(old["synced_through"]) >= timedelta(days=59)
+    )
+    full = _full_sync(old, info, full or history_gap)
     path = QUERIES / "orders_bulk_full.graphql"
     with tempfile.TemporaryDirectory(dir=folder, prefix="query-") as work:
         if not full:
@@ -286,12 +291,19 @@ def _start(store, folder, state, old, full):
             "--version",
             API_VERSION,
             default="bulk_failed",
+            timeout=min(30, _remaining(deadline)),
         )
     operation = result.get("operation") or {}
     gid = operation.get("gid", "")
     if not isinstance(gid, str) or not OPERATION_ID.fullmatch(gid):
         raise _bad_response()
-    pending = {"id": gid, "full": full, "context": context, "objects": _count(operation.get("objectCount"))}
+    pending = {
+        "id": gid,
+        "full": full,
+        "context": context,
+        "objects": _count(operation.get("objectCount")),
+        "history_gap": history_gap,
+    }
     state.update(connection=info, pending=pending)
     _save_manifest(folder, state)
     return pending
@@ -328,6 +340,7 @@ def _download(operation, raw, deadline):
     url = operation.get("url")
     # Shopify provides no URL for a completed operation with no objects.
     if count == 0 and url is None:
+        raw.unlink(missing_ok=True)
         raw.touch(mode=0o600)
         return
     if count is None or not isinstance(url, str):
@@ -336,23 +349,55 @@ def _download(operation, raw, deadline):
         source = urlsplit(url)
         if source.scheme != "https" and not (source.scheme == "http" and source.hostname in {"127.0.0.1", "::1"}):
             raise ValueError
-        raw.touch(mode=0o600, exist_ok=False)
-        with urlopen(url, timeout=min(15, _remaining(deadline))) as response, raw.open("wb") as output:
-            length = response.headers.get("Content-Length")
-            downloaded = 0
-            while True:
-                _remaining(deadline)
-                chunk = response.read1(1024 * 1024)
-                if not chunk:
-                    break
-                output.write(chunk)
-                downloaded += len(chunk)
-            if length is not None and downloaded != int(length):
-                raise ValueError
+        raw.touch(mode=0o600, exist_ok=True)
+        offset = raw.stat().st_size
+        while True:
+            request = Request(url, headers={"Range": f"bytes={offset}-"} if offset else {})
+            try:
+                response = urlopen(request, timeout=min(15, _remaining(deadline)))
+            except HTTPError as exc:
+                exc.close()
+                if offset and exc.code == 416:
+                    if exc.headers.get("Content-Range") == f"bytes */{offset}":
+                        return  # The complete file still has to pass the converter's object count check.
+                    offset = 0
+                    continue
+                raise
+            with response:
+                length = response.headers.get("Content-Length")
+                expected = int(length) if length is not None else None
+                if offset and response.status == 206:
+                    match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", response.headers.get("Content-Range", ""))
+                    if not match:
+                        offset = 0
+                        continue
+                    start, end, total = map(int, match.groups())
+                    if not (start == offset <= end == total - 1 and expected in (None, total - offset)):
+                        offset = 0
+                        continue
+                    expected = total
+                elif response.status == 200:
+                    offset = 0  # Server ignored Range. Replace the old bytes with this full response.
+                else:
+                    raise ValueError
+                with raw.open("ab" if offset else "wb") as output:
+                    downloaded = offset
+                    while length is None or downloaded < expected:
+                        _remaining(deadline)
+                        chunk = response.read1(1024 * 1024)
+                        if not chunk:
+                            break
+                        output.write(chunk)
+                        downloaded += len(chunk)
+                    if expected is not None and downloaded != expected:
+                        raise ValueError
+                return
     except HTTPError as exc:
         if exc.code in {403, 404, 410}:
             raise _UnusableExport("The export URL has expired or is inaccessible; run sync again.") from None
         raise ShopifyError("download_incomplete", "Shopify could not serve the export; retry sync.") from None
+    except TimeoutError:
+        raise TimeoutExpired("Shopify sync", 0) from None
     except (OSError, ValueError, http.client.HTTPException):
         # The exception can include the signed URL. Report only a fixed message.
         _remaining(deadline)
@@ -365,6 +410,7 @@ def sync(store, *, full, max_age, wait):
         import pyarrow  # noqa: F401
     except ImportError:
         raise ShopifyError("missing_parquet", "Install claude-ecom[parquet] to build the Shopify cache.") from None
+    deadline = time.monotonic() + wait
     with _locked(store) as folder:
         _private_dir(folder)
         path = folder / "orders.parquet"
@@ -377,19 +423,26 @@ def sync(store, *, full, max_age, wait):
             state.pop("pending")
             _save_manifest(folder, state)
         work = folder / "download"
-        if work.exists():
+        marker = work / "operation-id"
+        if work.exists() and (not pending or not marker.is_file() or marker.read_text() != pending["id"]):
             shutil.rmtree(work)
         if not pending:
-            if not full and old and max_age and datetime.now(timezone.utc) - _utc(old["synced_through"]) < max_age:
+            if (
+                not full
+                and old
+                and not old.get("refresh_for_deleted_orders")
+                and max_age
+                and datetime.now(timezone.utc) - _utc(old["synced_through"]) < max_age
+            ):
                 return {"status": "fresh", "store": store, **_cache_summary(path, old)}
-            # A zero wait still submits the export and returns immediately with its ID.
+            # Zero wait is submit-only and still gives the CLI time to return the operation ID.
             try:
-                pending = _start(store, folder, state, old, full)
+                pending = _start(store, folder, state, old, full, deadline if wait else deadline + 60)
             except TimeoutExpired:
                 raise ShopifyError(
                     "offline", "Shopify did not respond while starting the export; retry sync."
                 ) from None
-        deadline = time.monotonic() + wait
+        keep_download = False
         try:
             operation = _poll(store, pending, deadline)
             if not operation or operation.get("status") != "COMPLETED":
@@ -400,6 +453,9 @@ def sync(store, *, full, max_age, wait):
                 raise _bad_response()
             _utc(operation["createdAt"])
             _private_dir(work)
+            if not marker.is_file():
+                marker.touch(mode=0o600)
+                marker.write_text(pending["id"])
             raw = work / "orders.jsonl"
             _download(operation, raw, deadline)
             try:
@@ -411,6 +467,7 @@ def sync(store, *, full, max_age, wait):
                     store=store,
                     merge=not pending["full"],
                     track_sync=True,
+                    history_gap=pending.get("history_gap", False),
                 )
             except (ConvertError, KeyError, TypeError, ValueError):
                 raise _UnusableExport(
@@ -421,6 +478,7 @@ def sync(store, *, full, max_age, wait):
             _save_manifest(folder, state)
             raise
         except TimeoutExpired:
+            keep_download = True
             return {
                 "status": "running",
                 "store": store,
@@ -430,7 +488,7 @@ def sync(store, *, full, max_age, wait):
                 **_cache_summary(path, old),
             }
         finally:
-            if work.exists():
+            if not keep_download and work.exists():
                 shutil.rmtree(work)
         state.pop("pending")
         _save_manifest(folder, state)

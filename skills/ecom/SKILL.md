@@ -69,8 +69,8 @@ scripts/ecom query orders.csv --period 90d --metrics customers,repeat_customers,
   `last-year`, a calendar period (`2026-03`, `2026-Q1`, `2026`), a trailing
   window (`7d`, `30d`, `90d`, `365d`) or `all`. `--start` and `--end` give an
   exact range.
-- Relative periods use the last date in a file or the current date in the
-  connected Shopify store's time zone. Repeat the range from the output.
+- Relative periods use the last date in a file or the last complete day before
+  the Shopify sync in the store's time zone. Repeat the range from the output.
 - `--compare` is `prior` (the preceding period, the default), `yoy` (the
   same range a year earlier) or `none`. A period still in progress
   (`this-month`) is compared with the same number of days at the start of the

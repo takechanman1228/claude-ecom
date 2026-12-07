@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import tempfile
 from collections import Counter
 from dataclasses import dataclass
@@ -42,6 +43,7 @@ class Order:
     source: str | None
     customer: str | None
     financial_status: str | None
+    created_at: str | None
     has_purchase: bool = False
     cancelled_net: Counter | None = None
 
@@ -100,6 +102,7 @@ def _index(handle, tz):
                     obj.get("sourceName"),
                     (obj.get("customer") or {}).get("id"),
                     obj.get("displayFinancialStatus"),
+                    obj.get("createdAt"),
                 )
             elif parent is not None and "reason" in obj:
                 if key in agreements:
@@ -265,6 +268,7 @@ def convert(
     merge: bool = False,
     allow_incomplete: bool = False,
     track_sync: bool = False,
+    history_gap: bool = False,
 ) -> dict:
     """Index the parents, stream the sales, and atomically replace the destination."""
     try:
@@ -349,6 +353,7 @@ def convert(
         currencies = set()
         written_orders = set()
         order_statuses = {}
+        source_order_index = {}
         first_purchase = None
         rows = 0
         # These column types round-trip through Parquet's native schema. An embedded Arrow schema
@@ -380,6 +385,12 @@ def convert(
                         "from the purchase counts.",
                     )
                 replaced_ids = {_legacy_id(gid) for gid in orders}
+                if track_sync:
+                    source_order_index = {
+                        order_id: created_at
+                        for order_id, created_at in old.get("source_order_index", {}).items()
+                        if order_id not in replaced_ids
+                    }
                 status_metadata = old.get("order_status_exceptions")
                 if status_metadata is not None:
                     order_statuses = {
@@ -467,6 +478,41 @@ def convert(
                     "order(s) across the source ledger. They remain included. Without financial status, "
                     "the ledger cannot identify orders with voided or expired payments.",
                 )
+            if track_sync:
+                # ordersCount uses test:false. Include source orders without sales rows, such
+                # as gift-card-only orders. Pre-existing caches may be missing those IDs, so
+                # the count is a lower bound until the next full refresh.
+                for gid, order in orders.items():
+                    order_id = _legacy_id(gid)
+                    if not order.test and (not read_all or order_id not in written_orders):
+                        source_order_index[order_id] = order.created_at if not read_all else None
+                if read_all:
+                    cached_count = len(written_orders) + len(source_order_index)
+                else:
+                    # Older retained orders may be outside Shopify's count under read_orders.
+                    # The bulk watermark follows the count request, making this cutoff conservative.
+                    cutoff = watermark - timedelta(days=60)
+                    source_order_index = {
+                        order_id: created_at
+                        for order_id, created_at in source_order_index.items()
+                        if created_at and _utc(created_at) >= cutoff
+                    }
+                    cached_count = len(source_order_index)
+                metadata["source_order_index"] = source_order_index
+                count = shop_context.get("ordersCount") or {}
+                reported = str(count.get("count"))
+                if (
+                    merge
+                    and count.get("precision") == "EXACT"
+                    and re.fullmatch(r"[0-9]+", reported)
+                    and cached_count > int(reported)
+                ):
+                    metadata["refresh_for_deleted_orders"] = True
+                    warn(
+                        "deleted_orders",
+                        "The cache has more non-test orders than Shopify reported. "
+                        "The next sync will run a full refresh to remove any deleted orders.",
+                    )
             metadata["order_status_exceptions"] = {
                 order_id: (cancelled, status, {code: str(amount) for code, amount in net.items()})
                 for order_id, (cancelled, status, net) in order_statuses.items()
@@ -478,6 +524,12 @@ def convert(
                     f"Without read_all_orders Shopify returns only orders created in the last 60 days, "
                     f"starting near {floor}. Earlier purchases and later adjustments to them can be missing, "
                     "which also limits new and returning customer analysis.",
+                )
+            if history_gap:
+                warn(
+                    "history_dropped",
+                    "Older cached history was dropped because at least 59 days passed between syncs "
+                    "and Shopify limits access to orders created in the last 60 days.",
                 )
             metadata["currency"] = currency
             metadata["first_order_date_local"] = first_purchase.isoformat() if first_purchase else None

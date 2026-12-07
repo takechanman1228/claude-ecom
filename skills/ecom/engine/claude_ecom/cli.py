@@ -130,7 +130,13 @@ def shopify_connect(store):
 @click.option("--store", required=True, help="Store handle or myshopify.com domain.")
 @click.option("--full", is_flag=True, help="Start a full refresh when there is no pending export.")
 @click.option("--max-age", default="6h", callback=_duration, show_default=True, help="Skip a cache newer than this.")
-@click.option("--wait", default="100s", callback=_duration, show_default=True, help="Time to wait for an export.")
+@click.option(
+    "--wait",
+    default="100s",
+    callback=_duration,
+    show_default=True,
+    help="Time budget to submit and fetch an export. Zero submits only.",
+)
 @click.option("--json", "compact", is_flag=True, help="Print compact JSON.")
 def shopify_sync_command(store, full, max_age, wait, compact):
     """Refresh the local cache or resume an earlier export."""
@@ -167,12 +173,29 @@ def _orders_input(orders_path, store):
     return str(shopify_sync.cached_path(store)) if store else orders_path
 
 
-def _cache_data_end(orders, data_end):
-    if data_end is not None or orders.empty:
-        return data_end
+def _cache_analysis(orders, data_end, as_of, nrows):
     tz = ZoneInfo(orders.attrs["timezone"])
-    last_complete_day = datetime.fromisoformat(orders.attrs["synced_through"]).astimezone(tz).date() - timedelta(days=1)
-    return max(orders["order_date"].max().date(), last_complete_day)
+    sync_day = datetime.fromisoformat(orders.attrs["synced_through"]).astimezone(tz).date()
+    last_complete_day = sync_day - timedelta(days=1)
+    orders = orders.loc[orders["order_date"] < pd.Timestamp(sync_day)].copy()
+    if orders.attrs.get("currency") == "mixed" and orders["currency"].nunique() == 1:
+        orders.attrs["currency"] = orders["currency"].dropna().iloc[0]
+    orders.attrs["load_warnings"] = [
+        *(orders.attrs.get("load_warnings") or []),
+        {
+            "type": "shopify_complete_days",
+            "message": (
+                f"Shopify data runs through {last_complete_day} in {tz.key}. Sync-day and later rows are excluded."
+            ),
+        },
+    ]
+    if data_end is not None:
+        data_end = min(data_end, last_complete_day)
+    elif not nrows:
+        data_end = last_complete_day
+    if as_of is not None:
+        as_of = min(as_of, last_complete_day)
+    return orders, data_end, as_of, last_complete_day
 
 
 # ---------------------------------------------------------------------------
@@ -324,6 +347,9 @@ def review(
             date_format=date_format,
             timezone=timezone,
         )
+        reference_date = None
+        if store:
+            orders, data_end, as_of, reference_date = _cache_analysis(orders, data_end, as_of, nrows)
         require_single_currency(orders)
     except MixedCurrencyError as exc:
         click.echo(f"Error: {exc}", err=True)
@@ -345,14 +371,19 @@ def review(
         sys.exit(1)
 
     for warning in orders.attrs.get("load_warnings") or []:
-        if warning.get("type") == "currency_filtered":
+        if warning.get("type") in {"currency_filtered", "shopify_complete_days"}:
             click.echo(warning["message"], err=True)
 
     click.echo("Building review...", err=True)
     try:
-        if store and not nrows:
-            data_end = _cache_data_end(orders, data_end)
-        review_data = build_review_data(orders, period=period, ref_date=as_of, data_start=data_start, data_end=data_end)
+        review_data = build_review_data(
+            orders,
+            period=period,
+            ref_date=as_of,
+            data_start=data_start,
+            data_end=data_end,
+            reference_date=reference_date,
+        )
     except DataRangeError as exc:  # a declared range or --as-of that contradicts the file
         if as_of:
             history = shopify_historical_status_warning(orders.attrs, data_start or date.min, as_of, historical=True)
@@ -395,8 +426,8 @@ Periods (--period):
   YYYY-MM, YYYY-Qn, YYYY                a calendar month, quarter or year (2026-03, 2026-Q1, 2026)
   <N>d                                  trailing N days (7d, 30d, 90d, 365d, ...)
   all                                   the whole file (default)
-Relative periods use the end of a file or today's date in a connected store's time zone.
---as-of overrides that date.
+Relative periods use the end of a file or the last complete day before the Shopify sync in the store's time zone.
+--as-of overrides that date. With --store it is capped at the last complete day.
 --as-of ignores every order after that date, for every period, comparison and breakdown.
 The data is taken to cover its first to its last order date; --data-start / --data-end declare a wider
 range when the export covers days without orders (those days then count as zero sales).
@@ -510,9 +541,7 @@ def query(
         )
         reference_date = None
         if store:
-            if not nrows:
-                data_end = _cache_data_end(orders, data_end)
-            reference_date = datetime.now(ZoneInfo(orders.attrs["timezone"])).date()
+            orders, data_end, as_of, reference_date = _cache_analysis(orders, data_end, as_of, nrows)
         result = run_query(
             orders,
             period=period,
