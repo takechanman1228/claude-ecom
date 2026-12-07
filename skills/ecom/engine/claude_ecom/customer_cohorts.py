@@ -177,7 +177,7 @@ def matured_ltv(history, horizons, since):
     if since:
         buyers = buyers.loc[buyers["first_day"].ge(pd.Timestamp(since))]
     transactions = pd.concat([history.purchases, history.adjustments], ignore_index=True)
-    first = transactions["customer_id"].map(buyers["first_day"])
+    first = buyers["first_day"].reindex(transactions["customer_id"]).set_axis(transactions.index)
     age = (transactions["day"] - first).dt.days
     rows = []
     for h in horizons:

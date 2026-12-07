@@ -45,8 +45,8 @@ class CustomerHistory:
         first = first.rename(columns={"day": "first_day", "amount": "first_amount"})
         if by_first:
             first["segment"] = first_order_segment(first["order_id"], sales, by_first, lines["customer_id"].unique())
-        indexed = known["customer_id"]
-        age = (known["day"] - indexed.map(first["first_day"])).dt.days
+        first_days = first["first_day"].reindex(known["customer_id"]).set_axis(known.index)
+        age = (known["day"] - first_days).dt.days
         second = known.loc[age > 0].groupby("customer_id", sort=False)["day"].min()
         first["second_gap"] = (second.reindex(first.index) - first["first_day"]).dt.days
         return cls(purchases, events, first, start, end, complete, min_customers)
